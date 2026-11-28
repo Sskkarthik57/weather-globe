@@ -1,0 +1,267 @@
+// Language-model backends for the "Ask the globe" chat. Both speak the same small interface:
+//   chat(messages, tools, {signal, onText}) -> {content, toolCalls: [{name, arguments}]}
+// where messages use a neutral format: {role: 'system'|'user'|'assistant'|'tool', content, toolCalls?, name?}.
+//
+//  1. Ollama on the viewer's own computer (http://localhost:11434). Uses Ollama's native tool calling.
+//     Browsers only allow this from origins Ollama trusts: localhost works out of the box; the published
+//     site needs OLLAMA_ORIGINS set (see OLLAMA_HELP).
+//  2. WebLLM: a small Qwen runs inside the browser on the graphics chip (WebGPU). Downloaded once
+//     (about 1.1 GB) and cached by the browser. Tool calls use Qwen's own <tool_call> text format.
+import { store } from './util.js';
+
+const OLLAMA_URLS = ['http://localhost:11434', 'http://127.0.0.1:11434'];
+const OLLAMA_PREFERRED = [/^qwen3:4b/, /^qwen3:/, /^qwen3/, /^qwen2\.5/, /^qwen/];
+export const OLLAMA_SUGGESTED = 'qwen3:4b';
+
+// in-browser models (WebLLM prebuilt list), smallest that handles tool use well; f32 variant for GPUs without f16
+export const WEB_MODEL = { f16: 'Qwen3-1.7B-q4f16_1-MLC', f32: 'Qwen3-1.7B-q4f32_1-MLC', label: 'Qwen3 1.7B', sizeGB: 1.1 };
+
+/** Pretty model label: "qwen3:4b" -> "Qwen3 4B". */
+export function prettyModel(name) {
+  const m = String(name).match(/^([a-z]+)([\d.]*)[:-]?([\d.]+[bm])?/i);
+  if (!m) return name;
+  const fam = m[1].charAt(0).toUpperCase() + m[1].slice(1) + (m[2] || '');
+  return m[3] ? `${fam} ${m[3].toUpperCase()}` : fam;
+}
+
+// ------------------------------------------------------------------ shared text helpers
+/** Remove Qwen "thinking" blocks (closed or still open at the end of a stream). */
+export function stripThink(s) {
+  return String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '').trim();
+}
+/** What the user should see while a reply streams: no thinking, no raw tool-call markup. */
+export function visibleText(s) {
+  return stripThink(s).replace(/<tool_call>[\s\S]*$/, '').trim();
+}
+
+/** Parse Qwen/Hermes-style tool calls written as text: <tool_call>{"name":..,"arguments":{..}}</tool_call>. */
+export function parseToolCallText(s) {
+  const calls = [];
+  const text = String(s || '');
+  const re = /<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const c = parseCallJson(m[1]);
+    if (c) calls.push(c);
+    if (!m[0].length) break;
+  }
+  if (!calls.length) { // a bare JSON object as the whole reply
+    const t = stripThink(text);
+    if (/^\{[\s\S]*"name"[\s\S]*\}$/.test(t)) { const c = parseCallJson(t); if (c) calls.push(c); }
+  }
+  return { calls, text: calls.length ? stripThink(text.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '')) : stripThink(text) };
+}
+function parseCallJson(raw) {
+  try {
+    const j = JSON.parse(raw.trim().replace(/^```(?:json)?|```$/g, ''));
+    let args = j.arguments ?? j.parameters ?? {};
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+    return j.name ? { name: j.name, arguments: args || {} } : null;
+  } catch { return null; }
+}
+
+// ------------------------------------------------------------------ Ollama (local)
+/**
+ * Look for Ollama on this computer. Returns null (not reachable),
+ * {base, models: [], model: null} (running, nothing installed), or {base, models, model}.
+ */
+export async function detectOllama(timeout = 1500) {
+  const custom = store.get('ollamaUrl', null);
+  for (const base of custom ? [custom] : OLLAMA_URLS) {
+    try {
+      const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(timeout) });
+      if (!r.ok) continue;
+      const names = ((await r.json()).models || []).map((m) => m.name).filter(Boolean);
+      const want = store.get('ollamaModel', null);
+      let model = names.includes(want) ? want : null;
+      for (const re of OLLAMA_PREFERRED) { if (model) break; model = names.find((n) => re.test(n)) || null; }
+      // embedding-only models can't chat
+      model ||= names.find((n) => !/embed|bge|minilm/i.test(n)) || null;
+      return { base, models: names, model };
+    } catch { /* not running, or this site isn't in OLLAMA_ORIGINS */ }
+  }
+  return null;
+}
+
+export class OllamaBackend {
+  constructor({ base, model }) {
+    this.kind = 'ollama';
+    this.base = base;
+    this.model = model;
+    this.label = `${prettyModel(model)} · Ollama on this computer`;
+    this.ctxChars = 20000;  // history budget (num_ctx 8192 tokens, minus the tool list)
+    this.think = false;
+  }
+
+  _messages(messages) {
+    return messages.map((m) => {
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        return { role: 'assistant', content: m.content || '', tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })) };
+      }
+      if (m.role === 'tool') return { role: 'tool', tool_name: m.name, content: m.content };
+      return { role: m.role, content: m.content };
+    });
+  }
+
+  async chat(messages, tools, { signal, onText } = {}) {
+    const body = {
+      model: this.model, messages: this._messages(messages), tools, stream: true, keep_alive: '30m',
+      options: { temperature: 0.3, num_ctx: 8192 },
+    };
+    if (this.think === false) body.think = false; // Qwen3: answer directly (much faster on a CPU)
+    // a plain-text body keeps this a "simple" CORS request (no preflight); Ollama reads it as JSON anyway
+    let r = await fetch(`${this.base}/api/chat`, { method: 'POST', body: JSON.stringify(body), signal });
+    if (r.status === 400) {
+      const t = await r.text();
+      if (/think/i.test(t) && body.think !== undefined) { // older Ollama / model without a thinking switch
+        this.think = null; delete body.think;
+        r = await fetch(`${this.base}/api/chat`, { method: 'POST', body: JSON.stringify(body), signal });
+      } else throw new Error(ollamaError(t));
+    }
+    if (!r.ok) throw new Error(ollamaError(await r.text().catch(() => ''), r.status));
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '', content = '', toolCalls = [];
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let j;
+        try { j = JSON.parse(line); } catch { continue; }
+        if (j.error) throw new Error(ollamaError(j.error));
+        const m = j.message || {};
+        if (m.content) { content += m.content; onText?.(content); }
+        if (m.tool_calls) {
+          for (const tc of m.tool_calls) {
+            let args = tc.function?.arguments ?? {};
+            if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+            toolCalls.push({ name: tc.function?.name, arguments: args });
+          }
+        }
+      }
+    }
+    if (!toolCalls.length) { // some model/template combinations write the call as text
+      const p = parseToolCallText(content);
+      if (p.calls.length) return { content: p.text, toolCalls: p.calls };
+    }
+    return { content: stripThink(content), toolCalls: toolCalls.filter((c) => c.name) };
+  }
+}
+
+function ollamaError(t, status) {
+  let msg = t;
+  try { msg = JSON.parse(t).error || t; } catch { /* plain text */ }
+  if (/not found/i.test(msg) && /model/i.test(msg)) return `${msg}. Install it with: ollama pull ${OLLAMA_SUGGESTED}`;
+  if (/does not support tools/i.test(msg)) return `${msg}. Use a Qwen model (for example ${OLLAMA_SUGGESTED}).`;
+  return `Ollama: ${msg || `HTTP ${status}`}`;
+}
+
+/** Instructions shown when the chat can't reach Ollama. */
+export function ollamaHelp() {
+  const origin = location.origin;
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(origin);
+  return {
+    local,
+    origin,
+    steps: [
+      'Install Ollama from ollama.com and start it.',
+      `In a terminal run: ollama pull ${OLLAMA_SUGGESTED}`,
+      ...(local ? [] : [`Allow this site to use it. In PowerShell: setx OLLAMA_ORIGINS "${origin}" then quit Ollama from the tray and start it again.`]),
+      'Click "Try again".',
+    ],
+  };
+}
+
+// ------------------------------------------------------------------ WebLLM (in the browser)
+/** WebGPU support: null (none) or {f16: boolean}. */
+export async function webgpuInfo() {
+  if (!navigator.gpu) return null;
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    return a ? { f16: a.features.has('shader-f16') } : null;
+  } catch { return null; }
+}
+
+export async function webModelCached(f16) {
+  try {
+    const webllm = await import('@mlc-ai/web-llm');
+    return await webllm.hasModelInCache(f16 ? WEB_MODEL.f16 : WEB_MODEL.f32);
+  } catch { return false; }
+}
+
+export class WebLLMBackend {
+  /** Download (first time) and start the in-browser model. onProgress({progress: 0..1, text}). */
+  static async create(f16, onProgress) {
+    const webllm = await import('@mlc-ai/web-llm');
+    const model = f16 ? WEB_MODEL.f16 : WEB_MODEL.f32;
+    const worker = new Worker(new URL('./llm.worker.js', import.meta.url), { type: 'module' });
+    try {
+      const engine = await webllm.CreateWebWorkerMLCEngine(worker, model, { initProgressCallback: onProgress });
+      return new WebLLMBackend(engine, model);
+    } catch (e) {
+      worker.terminate();
+      throw e;
+    }
+  }
+
+  constructor(engine, model) {
+    this.kind = 'webllm';
+    this.engine = engine;
+    this.model = model;
+    this.label = `${WEB_MODEL.label} · running in this browser`;
+    this.ctxChars = 5000; // 4096-token window; the tool list takes a big share
+  }
+
+  /** Neutral messages -> Qwen chat with the tools described in the system prompt, results as <tool_response>. */
+  _messages(messages, tools) {
+    const out = [];
+    for (const m of messages) {
+      if (m.role === 'system') {
+        out.push({ role: 'system', content: `${m.content}\n\n${qwenToolBlock(tools)}` });
+      } else if (m.role === 'assistant') {
+        const calls = (m.toolCalls || []).map((c) => `<tool_call>\n${JSON.stringify({ name: c.name, arguments: c.arguments })}\n</tool_call>`);
+        out.push({ role: 'assistant', content: [m.content, ...calls].filter(Boolean).join('\n') || '…' });
+      } else if (m.role === 'tool') {
+        const block = `<tool_response>\n${m.content}\n</tool_response>`;
+        const last = out[out.length - 1];
+        if (last?.role === 'user' && last.toolResponse) last.content += `\n${block}`;
+        else out.push({ role: 'user', content: block, toolResponse: true });
+      } else {
+        out.push({ role: 'user', content: m.content });
+      }
+    }
+    return out.map(({ role, content }) => ({ role, content }));
+  }
+
+  async chat(messages, tools, { signal, onText } = {}) {
+    const stream = await this.engine.chat.completions.create({
+      messages: this._messages(messages, tools), stream: true, temperature: 0.3, max_tokens: 700,
+      extra_body: { enable_thinking: false },
+    });
+    let content = '';
+    const stop = () => { try { this.engine.interruptGenerate(); } catch { /* finished */ } };
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      for await (const ch of stream) {
+        const d = ch.choices?.[0]?.delta?.content;
+        if (d) { content += d; onText?.(content); }
+      }
+    } finally { signal?.removeEventListener('abort', stop); }
+    if (signal?.aborted) throw new DOMException('stopped', 'AbortError');
+    const p = parseToolCallText(content);
+    return { content: p.text, toolCalls: p.calls };
+  }
+}
+
+/** Qwen's own tool-use instructions (same wording as its chat template, so small models follow it). */
+function qwenToolBlock(tools) {
+  return '# Tools\n\nYou may call one or more functions to assist with the user query.\n\n' +
+    'You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n' +
+    tools.map((t) => JSON.stringify(t)).join('\n') +
+    '\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n' +
+    '<tool_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>';
+}

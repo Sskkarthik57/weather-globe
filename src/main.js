@@ -310,6 +310,7 @@ function invalidate() {
   needsRender = true;
   if (!rafId && !document.hidden) { lastT = performance.now(); rafId = requestAnimationFrame(tick); }
 }
+const cameraHooks = new Set(); // extra screen-space overlays (chat markers) that follow the camera
 
 function tick(t) {
   rafId = -1; // "in tick": invalidate() calls made during this frame must not queue a second loop
@@ -332,6 +333,7 @@ function tick(t) {
     rivers.updateMarkers(camera, innerWidth, innerHeight);
     updatePin();
     updateWindOpacity();
+    for (const f of cameraHooks) f();
   }
   if (bordersOn && (camMoved || borders.labelsDirty)) borders.updateLabels(camera, innerWidth, innerHeight, controls.dist, innerWidth < 720 ? 55 : 140);
   if (needsRender || continuous || camMoved) {
@@ -500,9 +502,10 @@ async function selectRiver(i, { fly = true } = {}) {
 function frameRiver(rv) { frameArea(vec3ToLatLon(rv.centre, {}), rv.radius); }
 
 /** Fly so a circle (centre {lat, lon}, angular radius in radians) fits beside the panels. */
+let chatOpen = false; // the chat panel takes the right edge; on wide screens the details sheet moves beside it
 function frameArea(c, radius, minDist = 1.25) {
   const W = innerWidth, H = innerHeight;
-  const box = W < 720 ? { l: 8, r: W - 8, t: 120, b: H * 0.36 } : { l: 200, r: W - 400, t: 70, b: H - 190 };
+  const box = W < 720 ? { l: 8, r: W - 8, t: 120, b: H * 0.36 } : { l: 200, r: W - 400 - (chatOpen && W >= 1180 ? 392 : 0), t: 70, b: H - 190 };
   const aw = Math.max(140, box.r - box.l), ah = Math.max(140, box.b - box.t);
   const k = 2 * Math.tan((camera.fov * DEG) / 2);
   const dist = clamp(1 + (2.3 * radius * H) / (k * Math.min(aw, ah)), minDist, 6);
@@ -1072,8 +1075,38 @@ async function boot() {
   // river lines load quietly after start-up, so river names work in search right away
   whenIdle().then(() => rivers.load()).catch(() => {});
 }
-boot().catch((e) => {
+const bootPromise = boot().catch((e) => {
   console.error(e);
   setProblem('boot', `Something went wrong while starting: ${e.message}`);
   $('loader')?.classList.add('done');
 });
+
+// ------------------------------------------------------------------ "Ask the globe" chat
+// The chat code (and the AI model it talks to) loads only after the globe is up. It drives the globe
+// through this small API; see src/chat.js and src/chattools.js.
+const chatApi = {
+  camera, markersRoot: $('markers'), layers, grids: { temp: data, wind: windData, aq }, borders, rivers, cyclones,
+  onCamera: (f) => cameraHooks.add(f),
+  invalidate,
+  flyTo: (lat, lon, dist) => { controls.flyTo(lat, lon, dist); invalidate(); },
+  dist: () => controls.dist,
+  frameArea: (c, radius) => { frameArea(c, radius); invalidate(); },
+  openPlace: (p, dist) => openPlace(p, dist),
+  selectCountry: (ci) => selectCountry(ci),
+  selectState: (s) => { if (!layers.borders) setLayer('borders', true); selectState(s); },
+  selectRiver: (i) => selectRiver(i),
+  setLayer: (name, on) => setLayer(name, on),
+  layerDisabled: (name) => !!document.querySelector(`[data-layer="${name}"]`)?.disabled,
+  getHour: () => hour,
+  setHour: (h) => { setPlaying(false); setHour(h, false); },
+  maxHour: () => (data.ok ? data.maxHour : 0),
+  runBase: () => runBase,
+  validDate: () => validDate(hour),
+  timeLabel: () => fmtValid(validDate(hour)),
+  modelAt: (lat, lon) => capitalWeather(lat, lon),
+  setChatOpen: (open) => { chatOpen = open; document.body.classList.toggle('chat-open', open); },
+};
+bootPromise
+  .then(() => import('./chat.js'))
+  .then((m) => m.initChat(chatApi))
+  .catch((e) => console.error('The chat could not be loaded', e));

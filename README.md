@@ -10,6 +10,8 @@ A spinning 3D Earth in your browser. It shows:
 
 - **Borders**: glowing country borders that draw themselves across the globe, dashed state/province borders that appear as you zoom in, and labels for countries, states and their capitals (pulsing stars for national capitals). Click a country (or search for it) to spotlight it and see its flag, capital, population, area, GDP, the current temperature, wind and air quality in its capital, and a list of its states. Disputed borders can be shown as in **India's official view** (the default) or the **international** view: switch in ⚙ Settings or in the legend.
 
+- **Ask the globe (AI chat)**: press **Ask** (bottom right) and type a question like "Compare Delhi and Mumbai tomorrow afternoon" or "Where is the air worst in India right now?". A Qwen language model running on *your own device* understands the question, finds the places, flies the globe there, drops pins, moves the time slider and answers. The numbers come from the live forecast and the globe's own map data, never from the model's memory. See [section 5](#5-the-ai-chat-ask-the-globe).
+
 You can drag the **time slider** (or press play) to move through the next 3 days in 3-hour steps. **Click anywhere** for the local forecast, use the **⌖ button** for your own location, or **search**: cities, towns, villages, suburbs, landmarks, airports, peaks, or coordinates like `17.38, 78.48`. When you're zoomed in, places near the area on screen come first.
 
 Everything is free. There are no accounts and no API keys.
@@ -150,6 +152,32 @@ Good to know:
 
 - GitHub pauses scheduled robots on repositories with no activity for 60 days. If the data stops updating, go to the **Actions** tab and re-enable the workflow, or click **Run workflow**.
 - The free Open-Meteo service is for **non-commercial** use, up to 10,000 requests per day. Each visitor click uses 1 request.
+
+## 5. The AI chat ("Ask the globe")
+
+The chat needs a Qwen model. It never uses a paid service. It tries these in order:
+
+1. **Ollama on the viewer's computer** (faster and smarter). On this PC: Ollama is installed and `qwen3:4b` is the model. Ollama must be running (it starts with Windows; otherwise open "Ollama" from the Start menu).
+   - On `http://localhost` (while developing) it works straight away.
+   - On the published site, Ollama must be told to trust it, **once per computer**. In PowerShell:
+     ```powershell
+     setx OLLAMA_ORIGINS "https://sskkarthik57.github.io"
+     ```
+     then quit Ollama from the system tray and start it again. Chrome may ask to "allow access to devices on your local network": allow it.
+   - Other models: `ollama pull qwen3:8b` (smarter, slower). The chat picks a Qwen model automatically.
+2. **In the browser** (for visitors without Ollama): a small Qwen (Qwen3 1.7B, about 1.1 GB) downloads once, is kept by the browser, and runs on the graphics chip via WebGPU (recent Chrome / Edge). Nothing is sent anywhere.
+
+What it can do (the tools are in `src/chattools.js`):
+
+| Tool | What happens on the globe |
+|---|---|
+| `show_weather` | 1–4 places: live forecast (now, a day, or an hour), comparison table, pins with temperatures, time slider moved |
+| `find_extreme` | hottest / coldest / windiest / calmest / most polluted / cleanest air, worldwide or in a country or state, scanned from the map data; matching layer switched on |
+| `fly_to`, `country_info`, `river_info` | flies there, outlines the country / state or highlights the river and answers with its facts |
+| `set_layers`, `set_time` | switches layers, moves the forecast time |
+| `storms` | active tropical cyclones |
+
+Answers on a laptop CPU take roughly 20–60 seconds (the first one is slowest while the model loads). Test: `node scripts\check-chat.mjs` while `npm.cmd run preview` and Ollama are running.
 
 ## Using the globe
 
