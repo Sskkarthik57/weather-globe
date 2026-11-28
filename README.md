@@ -8,6 +8,8 @@ A spinning 3D Earth in your browser. It shows:
 - **Cyclones**: active tropical storms worldwide, with past and forecast tracks.
 - **Rivers**: about 1,400 major rivers on every continent, with pulses that flow downstream. Click a river (or search for it, e.g. "Ganga") to see where it starts (the mountain, glacier or lake), where it drains, its tributaries and the dams on it, all marked on the globe.
 
+- **Borders**: glowing country borders that draw themselves across the globe, dashed state/province borders that appear as you zoom in, and labels for countries, states and their capitals (pulsing stars for national capitals). Click a country (or search for it) to spotlight it and see its flag, capital, population, area, GDP, the current temperature, wind and air quality in its capital, and a list of its states. Disputed borders can be shown as in **India's official view** (the default) or the **international** view: switch in ⚙ Settings or in the legend.
+
 You can drag the **time slider** (or press play) to move through the next 3 days in 3-hour steps. **Click anywhere** for the local forecast, use the **⌖ button** for your own location, or **search**: cities, towns, villages, suburbs, landmarks, airports, peaks, or coordinates like `17.38, 78.48`. When you're zoomed in, places near the area on screen come first.
 
 Everything is free. There are no accounts and no API keys.
@@ -23,6 +25,8 @@ Everything is free. There are no accounts and no API keys.
 | Place names when you click | Nominatim / OpenStreetMap |
 | Earth pictures | NASA Blue Marble (day: 8k ≈ 4.9 km per pixel on fast PCs, 4k/2k otherwise) and Black Marble (night lights) |
 | River lines | Natural Earth 1:10m rivers (public domain) |
+| Country borders, states/provinces, capitals | Natural Earth 1:10m (public domain), in two editions: India's official view and the international (de facto) view |
+| Country summary and flag | Wikipedia (CC BY-SA) and flagcdn.com, loaded when you click a country |
 | River source, mouth, tributaries, dams | Wikidata (CC0), collected by our own script |
 | River photo and summary | Wikipedia (CC BY-SA), loaded when you click a river |
 
@@ -76,6 +80,12 @@ It writes compact `.bin` files into `public\data` (about 34 MB in total for 25 t
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_rivers.py
+```
+
+**Border data** (`public\borders`) works the same way. To rebuild it (about 1 minute, downloads about 35 MB from Natural Earth the first time), run:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_borders.py
 ```
 
 ## 3. Run it on your PC
@@ -151,7 +161,9 @@ Good to know:
 | Play / pause the forecast | Space, or ▶ button | ▶ button |
 | Show frame rate and quality | **Shift + F** or ⚙ Settings | ⚙ Settings |
 
-Settings (⚙) also has a quality override (Auto / Low / Med / High), °C or °F, and auto-rotate on or off.
+Settings (⚙) also has a quality override (Auto / Low / Med / High), °C or °F, the view for disputed borders, and auto-rotate on or off.
+
+With **Borders** on, clicking a country opens its card; clicking the same country again gives the local forecast for that spot. Click a capital's star or dot for its forecast.
 
 ## What's in the folder
 
@@ -163,6 +175,7 @@ scripts/update_data.py    downloads GFS, GEFS-Aerosols + cyclones, writes .bin g
 src/decode.worker.js      unpacks the .bin grids in the background (keeps the globe smooth)
 scripts/grib2.py          small built-in reader for NOAA's GRIB2 weather format
 scripts/build_rivers.py   Natural Earth rivers + Wikidata facts -> public/rivers (run rarely)
+scripts/build_borders.py  Natural Earth countries (2 views), states, capitals -> public/borders (run rarely)
 scripts/prepare_textures.py   one-time download of the NASA pictures
 scripts/check*.mjs        automated browser tests (screenshots in /screenshots)
 .tools/                   portable Node.js (not stored in git)

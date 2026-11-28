@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#06070a" />
-  <meta name="description" content="A free, interactive 3D weather globe: temperature, wind, air quality and tropical cyclones from NOAA GFS, GEFS-Aerosols and GDACS." />
+  <meta name="description" content="A free, interactive 3D weather globe: temperature, wind, air quality and tropical cyclones from NOAA GFS, GEFS-Aerosols and GDACS, plus rivers, country borders and capitals." />
   <title>Atmos Globe</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%239ad1ff' stroke-width='2'/%3E%3Cpath d='M3 16h26M16 3c-5 6-5 20 0 26M16 3c5 6 5 20 0 26' fill='none' stroke='%239ad1ff' stroke-width='1.5'/%3E%3C/svg%3E" />
 </head>
@@ -60,6 +60,13 @@
         <button role="radio" data-units="imperial" aria-checked="false">°F · mph</button>
       </div>
     </div>
+    <div class="settings-row">
+      <span class="settings-label" id="b-label">Borders</span>
+      <div class="seg" role="radiogroup" aria-labelledby="b-label">
+        <button role="radio" data-bview="ind" aria-checked="true" title="Disputed borders as on Survey of India maps">India official</button>
+        <button role="radio" data-bview="iso" aria-checked="false" title="Borders along the lines of actual control (Natural Earth default)">International</button>
+      </div>
+    </div>
     <label class="settings-row check">
       <input type="checkbox" id="fps-toggle" /> <span>Show FPS &amp; quality <kbd>Shift</kbd>+<kbd>F</kbd></span>
     </label>
@@ -89,6 +96,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3c-1.5 3 2.5 5 1 8s-4 4-2.5 7.5M14 3c-1 2.5 1.5 4 .5 7s-4.5 4-3 8.5"/><path d="M20 3.5c-1 2 1 4 0 6.5s-4 3.5-4.5 6"/></svg>
       <span>Rivers</span>
     </button>
+    <button class="layer-btn" data-layer="borders" aria-pressed="false" aria-label="Borders and capitals">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5l5-2.5 6 2.5 5-2.5v13.5l-5 2.5-6-2.5-5 2.5z"/><path d="M9 4v13.5M15 6.5V20" stroke-dasharray="2 2.2"/></svg>
+      <span data-short="Borders">Borders</span>
+    </button>
   </nav>
 
   <div id="banner" class="banner" role="alert" hidden></div>
@@ -100,6 +111,7 @@
         <button role="tab" id="tab-place" aria-controls="pane-place" aria-selected="true">Location</button>
         <button role="tab" id="tab-storms" aria-controls="pane-storms" aria-selected="false" hidden>Storms</button>
         <button role="tab" id="tab-river" aria-controls="pane-river" aria-selected="false" hidden>River</button>
+        <button role="tab" id="tab-country" aria-controls="pane-country" aria-selected="false" hidden>Country</button>
       </div>
       <button id="sheet-close" class="icon-btn small" aria-label="Close panel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -108,6 +120,7 @@
     <section id="pane-place" class="pane" role="tabpanel" aria-labelledby="tab-place"></section>
     <section id="pane-storms" class="pane" role="tabpanel" aria-labelledby="tab-storms" hidden></section>
     <section id="pane-river" class="pane" role="tabpanel" aria-labelledby="tab-river" hidden></section>
+    <section id="pane-country" class="pane" role="tabpanel" aria-labelledby="tab-country" hidden></section>
   </aside>
 
   <div class="bottom">
@@ -140,6 +153,7 @@
       <p><strong>Place search:</strong> <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a> by komoot, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL), and <a href="https://open-meteo.com/en/docs/geocoding-api" target="_blank" rel="noopener">Open-Meteo geocoding</a> (<a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a>, CC BY 4.0).</p>
       <p><strong>Place names on click:</strong> <a href="https://nominatim.org" target="_blank" rel="noopener">Nominatim</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL).</p>
       <p><strong>Rivers:</strong> lines from <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> 1:10m (public domain); source, mouth, tributaries and dams from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0); photos and summaries from <a href="https://en.wikipedia.org" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA). Community data; may be incomplete.</p>
+      <p><strong>Borders &amp; capitals:</strong> <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> 1:10m countries (default and India point-of-view editions), states/provinces and populated places (public domain); country summaries from <a href="https://en.wikipedia.org" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA); flags from <a href="https://flagcdn.com" target="_blank" rel="noopener">flagcdn.com</a>. Disputed borders are shown in the view chosen in Settings.</p>
       <p><strong>Earth imagery:</strong> NASA Earth Observatory — Blue Marble Next Generation (Reto Stöckli) and Black Marble 2016 city lights (NASA / NOAA, Suomi NPP VIIRS).</p>
       <p>Rendering: <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT). Font: Inter (SIL OFL).</p>
     </div>

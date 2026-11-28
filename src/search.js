@@ -90,6 +90,14 @@ export function parseCoords(q) {
  * @param local   (q) => [{name, sub, kind, river}]           instant offline matches (rivers), listed first;
  *                picking one calls onPick({river})
  */
+/** A result is picked on pointerdown and the list closes at once, so the click that follows the finger
+ *  lifting would land on whatever is underneath (on phones: the layer buttons). Swallow that one click. */
+function swallowNextClick() {
+  const stop = (e) => { e.stopPropagation(); e.preventDefault(); };
+  document.addEventListener('click', stop, { capture: true, once: true });
+  setTimeout(() => document.removeEventListener('click', stop, { capture: true }), 700);
+}
+
 export function initSearch(input, list, onPick, { getBias, local } = {}) {
   let timer = 0, ctrl = null, items = [], sel = -1, pickWhenReady = false, lastQuery = '';
   const cache = new Map();
@@ -120,7 +128,7 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
     ctrl?.abort(); // a slower online search must not reopen the list after a pick (rivers are listed before it returns)
     close();
     input.blur();
-    if (r.river) { onPick({ river: r.river }); return; }
+    if (r.river || r.border) { onPick({ river: r.river, border: r.border }); return; }
     remember(r);
     onPick({ lat: r.lat, lon: r.lon, name: r.name, sub: r.sub, dist: r.dist });
   };
@@ -135,8 +143,8 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
     items = results;
     if (!results.length) { message(q ? 'No places found. Try a nearby town, or type coordinates like 17.38, 78.48' : 'Type a place name or coordinates'); return; }
     const rows = results.map((r, i) => el('li', {
-      id: `sr-${i}`, role: 'option', 'aria-selected': 'false', 'data-i': String(i), class: r.river ? 'sr-river' : '',
-      onpointerdown: (e) => { e.preventDefault(); pick(i); },
+      id: `sr-${i}`, role: 'option', 'aria-selected': 'false', 'data-i': String(i), class: r.border ? 'sr-border' : r.river ? 'sr-river' : '',
+      onpointerdown: (e) => { e.preventDefault(); swallowNextClick(); pick(i); },
     },
     el('span', { class: 'sr-main' }, r.name ? nameWithMatch(r.name, q) : el('span', { class: 'sr-name', text: fmtLatLon(r.lat, r.lon) }),
       el('span', { class: 'sub', text: r.sub || '' })),
@@ -148,7 +156,7 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
         class: 'link-btn', type: 'button', text: 'Clear recent searches',
         onpointerdown: (e) => { e.preventDefault(); store.set('recent', []); close(); },
       }))
-      : el('li', { class: 'sr-foot', role: 'presentation', text: `Places © OpenStreetMap contributors · GeoNames${results.some((r) => r.river) ? ' · Rivers: Natural Earth, Wikidata' : ''}` });
+      : el('li', { class: 'sr-foot', role: 'presentation', text: `Places © OpenStreetMap contributors · GeoNames${results.some((r) => r.river) ? ' · Rivers: Natural Earth, Wikidata' : ''}${results.some((r) => r.border) ? ' · Borders: Natural Earth' : ''}` });
     list.replaceChildren(...extra, ...rows, foot);
     setOpen(true);
     highlight(-1);
