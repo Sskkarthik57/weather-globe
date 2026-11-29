@@ -81,10 +81,12 @@ export function initChat(api) {
     log, form);
   document.body.append(fab, panel);
 
-  const markers = new ChatMarkers(api.markersRoot, api.camera, (p) => api.openPlace({ lat: p.lat, lon: p.lon, name: p.name, sub: p.sub }, 1.8));
+  const markers = new ChatMarkers(api.markersRoot, api.camera, (p) => api.openPlace({ lat: p.lat, lon: p.lon, name: p.name, sub: p.sub }, 1.8),
+    () => api.holdSpin?.()); // pins on the globe: stop the idle spin so they stay in view
   api.onCamera(() => markers.update());
   addEventListener('resize', () => markers.update()); // after main.js has updated the camera's aspect
   const run = makeTools(api, markers);
+  if (location.hash === '#chatdebug') window.__chat = { run, markers, api }; // for scripts/check-chat.mjs tool tests
 
   let backend = null, connecting = false, history = [], busy = null;
 
@@ -119,8 +121,13 @@ export function initChat(api) {
   });
 
   // ---- log helpers
-  const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  const scroll = (force) => { if (force || nearBottom()) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; }); };
+  // follow new content unless the reader has scrolled up (decided by their scrolling, not by how much was added)
+  let stick = true;
+  log.addEventListener('scroll', () => { stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40; });
+  const scroll = (force) => {
+    if (force) stick = true;
+    if (stick) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+  };
   const say = (node) => { log.append(node); scroll(true); return node; };
 
   function addUser(text) { say(el('div', { class: 'cm cm-user' }, el('p', { text }))); }
@@ -132,21 +139,31 @@ export function initChat(api) {
     const typingLabel = el('span', { text: 'Thinking…' });
     const typing = el('div', { class: 'cm-typing' }, el('i'), el('i'), el('i'), typingLabel);
     say(el('div', { class: 'cm cm-bot' }, steps, body, cards, typing));
+    let timer = 0;
+    const hideTyping = () => { typing.hidden = true; clearInterval(timer); timer = 0; };
     const t = {
       text: '',
-      thinking(label) { typingLabel.textContent = label; typing.hidden = false; scroll(); },
-      stream(s) { t.text = s; body.innerHTML = md(s); if (s) typing.hidden = true; scroll(); },
+      thinking(label) { // live seconds counter: a CPU model can take a while, this shows it's working
+        clearInterval(timer);
+        const t0 = Date.now();
+        const tickLabel = () => { const s = Math.round((Date.now() - t0) / 1000); typingLabel.textContent = s >= 3 ? `${label} ${s} s` : label; };
+        tickLabel();
+        timer = setInterval(tickLabel, 1000);
+        typing.hidden = false;
+        scroll();
+      },
+      stream(s) { t.text = s; body.innerHTML = md(s); if (s) hideTyping(); scroll(); },
       step(label) {
         const row = el('div', { class: 'cm-step run' }, el('i'), el('span', { text: label }));
         steps.append(row);
-        typing.hidden = true;
+        hideTyping();
         scroll();
         return { ok: () => { row.className = 'cm-step ok'; }, fail: (m) => { row.className = 'cm-step fail'; row.append(el('small', { text: m })); } };
       },
       card(c) { cards.append(c); scroll(); },
-      done(s) { typing.hidden = true; if (s != null) t.stream(s); },
+      done(s) { hideTyping(); if (s != null) t.stream(s); },
       error(m, retry) {
-        typing.hidden = true;
+        hideTyping();
         body.append(el('p', { class: 'cm-err', text: m }), retry ? el('button', { class: 'chip-btn', text: 'Try again', onclick: retry }) : null);
         scroll();
       },
@@ -183,6 +200,7 @@ export function initChat(api) {
 
   function useBackend(b) {
     backend = b;
+    b.warm?.([{ role: 'system', content: SYSTEM }], TOOL_DEFS); // read the instructions + tool list while the user types
     modelLine.textContent = b.label;
     input.disabled = false;
     sendBtn.disabled = false;
@@ -281,7 +299,7 @@ export function initChat(api) {
     setBusy(true);
     try {
       for (let round = 0; ; round++) {
-        turn.thinking(round ? 'Reading the results…' : backend.kind === 'ollama' ? 'Thinking… (first reply can take a while on a CPU)' : 'Thinking…');
+        turn.thinking(round ? 'Reading the results…' : 'Thinking…');
         const res = await backend.chat(messagesFor(), TOOL_DEFS, { signal, onText: (s) => turn.stream(visibleText(s)) });
         if (!res.toolCalls.length || round >= 4) {
           const answer = res.content || (round ? 'Done. The globe shows the results.' : 'Sorry, I couldn’t work that out. Try rephrasing?');

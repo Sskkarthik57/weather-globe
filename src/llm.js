@@ -10,8 +10,9 @@
 import { store } from './util.js';
 
 const OLLAMA_URLS = ['http://localhost:11434', 'http://127.0.0.1:11434'];
-const OLLAMA_PREFERRED = [/^qwen3:4b/, /^qwen3:/, /^qwen3/, /^qwen2\.5/, /^qwen/];
-export const OLLAMA_SUGGESTED = 'qwen3:4b';
+// non-thinking "instruct" builds first: they answer 2-3x sooner on a CPU and call tools just as well
+const OLLAMA_PREFERRED = [/^qwen3:4b-instruct/, /^qwen3:.*instruct/, /^qwen3:4b/, /^qwen3:/, /^qwen3/, /^qwen2\.5/, /^qwen/];
+export const OLLAMA_SUGGESTED = 'qwen3:4b-instruct';
 
 // in-browser models (WebLLM prebuilt list), smallest that handles tool use well; f32 variant for GPUs without f16
 export const WEB_MODEL = { f16: 'Qwen3-1.7B-q4f16_1-MLC', f32: 'Qwen3-1.7B-q4f32_1-MLC', label: 'Qwen3 1.7B', sizeGB: 1.1 };
@@ -27,7 +28,10 @@ export function prettyModel(name) {
 // ------------------------------------------------------------------ shared text helpers
 /** Remove Qwen "thinking" blocks (closed or still open at the end of a stream). */
 export function stripThink(s) {
-  return String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '').trim();
+  let t = String(s || '');
+  const end = t.lastIndexOf('</think>'); // "thinking-only" models may omit the opening tag
+  if (end >= 0) t = t.slice(end + 8);
+  return t.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '').trim();
 }
 /** What the user should see while a reply streams: no thinking, no raw tool-call markup. */
 export function visibleText(s) {
@@ -65,7 +69,9 @@ function parseCallJson(raw) {
  * Look for Ollama on this computer. Returns null (not reachable),
  * {base, models: [], model: null} (running, nothing installed), or {base, models, model}.
  */
-export async function detectOllama(timeout = 1500) {
+// (when Ollama isn't running the request fails at once; when it is busy, e.g. downloading a model,
+// listing models can take a few seconds, so the timeout is generous)
+export async function detectOllama(timeout = 6000) {
   const custom = store.get('ollamaUrl', null);
   for (const base of custom ? [custom] : OLLAMA_URLS) {
     try {
@@ -77,20 +83,30 @@ export async function detectOllama(timeout = 1500) {
       for (const re of OLLAMA_PREFERRED) { if (model) break; model = names.find((n) => re.test(n)) || null; }
       // embedding-only models can't chat
       model ||= names.find((n) => !/embed|bge|minilm/i.test(n)) || null;
-      return { base, models: names, model };
+      let thinking = false;
+      if (model) {
+        try {
+          const s = await fetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(8000) });
+          if (s.ok) thinking = ((await s.json()).capabilities || []).includes('thinking');
+        } catch { /* older Ollama: treat as non-thinking */ }
+      }
+      return { base, models: names, model, thinking };
     } catch { /* not running, or this site isn't in OLLAMA_ORIGINS */ }
   }
   return null;
 }
 
 export class OllamaBackend {
-  constructor({ base, model }) {
+  constructor({ base, model, thinking = false }) {
     this.kind = 'ollama';
     this.base = base;
     this.model = model;
-    this.label = `${prettyModel(model)} · Ollama on this computer`;
+    this.label = `${prettyModel(model)}${/instruct/i.test(model) ? ' Instruct' : ''} · Ollama on this computer`;
     this.ctxChars = 20000;  // history budget (num_ctx 8192 tokens, minus the tool list)
-    this.think = false;
+    // Thinking models (e.g. Qwen3 "Thinking-2507") reason before every reply and can't be switched off;
+    // with think: true Ollama returns that reasoning separately, so it never mixes into the answer.
+    // Other models get think: false (hybrid Qwen3 then answers directly) or nothing at all.
+    this.think = thinking;
   }
 
   _messages(messages) {
@@ -103,12 +119,26 @@ export class OllamaBackend {
     });
   }
 
+  /**
+   * Warm-up: have Ollama load the model and read the system prompt + tool list now (about 1,400 tokens:
+   * a minute or more on a laptop CPU). Ollama keeps that prefix cached, so the first real question
+   * only pays for its own few words. Fire and forget.
+   */
+  warm(systemMessages, tools) {
+    const body = {
+      model: this.model, messages: this._messages([...systemMessages, { role: 'user', content: 'Hi' }]), tools, stream: false,
+      keep_alive: '30m', options: { temperature: 0.3, num_ctx: 8192, num_predict: 1 },
+    };
+    if (this.think !== null) body.think = this.think;
+    fetch(`${this.base}/api/chat`, { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
+  }
+
   async chat(messages, tools, { signal, onText } = {}) {
     const body = {
       model: this.model, messages: this._messages(messages), tools, stream: true, keep_alive: '30m',
       options: { temperature: 0.3, num_ctx: 8192 },
     };
-    if (this.think === false) body.think = false; // Qwen3: answer directly (much faster on a CPU)
+    if (this.think !== null) body.think = this.think;
     // a plain-text body keeps this a "simple" CORS request (no preflight); Ollama reads it as JSON anyway
     let r = await fetch(`${this.base}/api/chat`, { method: 'POST', body: JSON.stringify(body), signal });
     if (r.status === 400) {
@@ -178,18 +208,20 @@ export function ollamaHelp() {
 
 // ------------------------------------------------------------------ WebLLM (in the browser)
 /** WebGPU support: null (none) or {f16: boolean}. */
+/** Resolve to `fallback` if p takes longer than ms (some browsers never answer GPU queries). */
+const within = (p, ms, fallback) => Promise.race([p, new Promise((res) => setTimeout(() => res(fallback), ms))]);
+
 export async function webgpuInfo() {
   if (!navigator.gpu) return null;
   try {
-    const a = await navigator.gpu.requestAdapter();
+    const a = await within(navigator.gpu.requestAdapter(), 5000, null);
     return a ? { f16: a.features.has('shader-f16') } : null;
   } catch { return null; }
 }
 
 export async function webModelCached(f16) {
   try {
-    const webllm = await import('@mlc-ai/web-llm');
-    return await webllm.hasModelInCache(f16 ? WEB_MODEL.f16 : WEB_MODEL.f32);
+    return await within(import('@mlc-ai/web-llm').then((webllm) => webllm.hasModelInCache(f16 ? WEB_MODEL.f16 : WEB_MODEL.f32)), 10000, false);
   } catch { return false; }
 }
 

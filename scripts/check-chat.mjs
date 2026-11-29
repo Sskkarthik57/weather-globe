@@ -19,7 +19,7 @@ async function open(viewport, name) {
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name} console: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`${name} pageerror: ${e.message}`));
-  await page.goto(url, { waitUntil: 'load' });
+  await page.goto(url + '#chatdebug', { waitUntil: 'load' });
   await page.waitForSelector('#loader', { state: 'detached', timeout: 60000 });
   await page.waitForSelector('#chat-fab', { timeout: 20000 });
   await page.waitForTimeout(1200);
@@ -31,12 +31,14 @@ async function open(viewport, name) {
   const page = await open({ width: 1440, height: 900 }, 'desktop');
   await shot(page, '1-fab');
   await page.click('#chat-fab');
-  await page.waitForSelector('.cm-welcome, .chat-setup', { timeout: 20000 });
+  await page.waitForSelector('.cm-welcome, .chat-setup', { timeout: 60000 });
   console.log('model line:', await text(page, '.chat-model'));
   await shot(page, '2-open');
   if (await page.$('.chat-setup')) {
     console.log('setup shown (no model reachable):', (await text(page, '.chat-setup')).slice(0, 300));
   } else {
+    const wait = Number(process.env.CHAT_WAIT || 0); // seconds "reading and typing" before the first question (warm-up time)
+    if (wait) { console.log(`waiting ${wait} s before asking…`); await page.waitForTimeout(wait * 1000); }
     let n = 3;
     for (const q of questions) {
       const t0 = Date.now();
@@ -51,7 +53,11 @@ async function open(viewport, name) {
       console.log('  answer:', await text(page, `${last} .cm-text`));
       console.log('  card  :', (await text(page, `${last} .chat-card`)).slice(0, 400));
       console.log('  error :', await text(page, `${last} .cm-err`));
-      console.log('  markers on globe:', await page.evaluate(() => document.querySelectorAll('.chat-marker:not([hidden])').length));
+      console.log('  markers on globe:', await page.evaluate(() => {
+        const all = document.querySelectorAll('.chat-marker').length, vis = document.querySelectorAll('.chat-marker:not([hidden])').length;
+        const c = window.__chat?.api.camera.position;
+        return `${vis} visible of ${all}${c ? ` · camera distance ${Math.hypot(c.x, c.y, c.z).toFixed(2)}` : ''}`;
+      }));
       await shot(page, `${n++}-answer`);
     }
   }
@@ -62,7 +68,7 @@ async function open(viewport, name) {
   const page = await open({ width: 390, height: 844 }, 'phone');
   await shot(page, 'phone-1-fab');
   await page.click('#chat-fab');
-  await page.waitForSelector('.cm-welcome, .chat-setup', { timeout: 20000 });
+  await page.waitForSelector('.cm-welcome, .chat-setup', { timeout: 60000 });
   await shot(page, 'phone-2-open');
 }
 

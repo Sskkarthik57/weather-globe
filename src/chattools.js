@@ -179,13 +179,14 @@ const label = (p) => [p.name, p.sub].filter(Boolean).join(', ');
 
 // ------------------------------------------------------------------ markers on the globe
 export class ChatMarkers {
-  constructor(root, camera, onPick) {
-    this.root = root; this.camera = camera; this.onPick = onPick;
+  constructor(root, camera, onPick, onShow) {
+    this.root = root; this.camera = camera; this.onPick = onPick; this.onShow = onShow;
     this.items = [];
     this.v = new THREE.Vector3();
   }
   set(list) {
     this.clear();
+    if (list.length) this.onShow?.();
     for (const p of list) {
       const btn = el('button', { class: 'marker chat-marker', title: p.title || p.name, 'aria-label': p.title || p.name, tabindex: '-1',
         onclick: (e) => { e.stopPropagation(); this.onPick?.(p); } },
@@ -460,7 +461,14 @@ export function makeTools(api, markers) {
         w.aqi != null ? aqiCategory(w.aqi).color : null)));
       if (rows.length === 1) api.openPlace({ lat: places[0].lat, lon: places[0].lon, name: places[0].name, sub: places[0].sub }, 2.0);
       else framePoints(api, places);
-      return { data: { results: rows.map(({ p, w }) => weatherForModel(p, w)), ...(map && !map.ok ? { map_note: `globe map not moved: ${map.reason}` } : {}) }, card: weatherCard(api, rows) };
+      return {
+        data: {
+          results: rows.map(({ p, w }) => weatherForModel(p, w)),
+          ...(rows.some(({ w }) => w.aqi != null) ? { aqi_note: 'US AQI: a LOWER number means CLEANER air' } : {}),
+          ...(map && !map.ok ? { map_note: `globe map not moved: ${map.reason}` } : {}),
+        },
+        card: weatherCard(api, rows),
+      };
     },
 
     async find_extreme(a, signal) {
@@ -488,7 +496,7 @@ export function makeTools(api, markers) {
         el('div', { class: 'cc-src', text: `Globe map: ${K.grid === 'aq' ? 'NOAA GEFS-Aerosols (PM2.5/PM10)' : 'NOAA GFS'}, ~28 km grid · typical ${K.what} here: ${K.unit(median)}` }));
       return {
         data: { kind: kind.replace('_', ' '), region: reg.label, map_time: timeLabel, places: spots.map((s) => ({ place: label(s), value: K.unit(s.value) })),
-          typical_value_in_region: K.unit(median), note: 'from the globe map (model grid, ~28 km), land only' },
+          typical_value_in_region: K.unit(median), note: `from the globe map (model grid, ~28 km), land only${K.grid === 'aq' ? '; US AQI: lower = cleaner air' : ''}` },
         card,
       };
     },

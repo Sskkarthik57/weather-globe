@@ -161,7 +161,7 @@ Good to know:
 
 The chat needs a Qwen model. It never uses a paid service. It tries these in order:
 
-1. **Ollama on the viewer's computer** (faster and smarter). On this PC: Ollama is installed and `qwen3:4b` is the model. Ollama must be running (it starts with Windows; otherwise open "Ollama" from the Start menu).
+1. **Ollama on the viewer's computer** (faster and smarter). On this PC: Ollama is installed with `qwen3:4b-instruct` (used first: it answers directly) and `qwen3:4b` (a "thinking" version: a little smarter, about twice as slow). Ollama must be running (it starts with Windows; otherwise open "Ollama" from the Start menu).
    - On `http://localhost` (while developing) it works straight away.
    - On the published site, Ollama must be told to trust it, **once per computer**. In PowerShell:
      ```powershell
@@ -181,7 +181,7 @@ What it can do (the tools are in `src/chattools.js`):
 | `set_layers`, `set_time` | switches layers, moves the forecast time |
 | `storms` | active tropical cyclones |
 
-Answers on a laptop CPU take roughly 20–60 seconds (the first one is slowest while the model loads). Test: `node scripts\check-chat.mjs` while `npm.cmd run preview` and Ollama are running.
+Answers on a laptop CPU take roughly 30–90 seconds. Opening the chat starts a warm-up: the model reads its instructions and tool list (about 1,400 words, a minute on this PC) while you type, so the first question isn't slower than the rest. Test: `node scripts\check-chat.mjs` while `npm.cmd run preview` and Ollama are running.
 
 ## Using the globe
 

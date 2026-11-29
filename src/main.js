@@ -1154,7 +1154,14 @@ const chatApi = {
   validDate: () => validDate(hour),
   timeLabel: () => fmtValid(validDate(hour)),
   modelAt: (lat, lon) => capitalWeather(lat, lon),
-  setChatOpen: (open) => { chatOpen = open; document.body.classList.toggle('chat-open', open); },
+  // while the chat is open the globe holds still, so places it points out don't spin out of view
+  setChatOpen: (open) => {
+    chatOpen = open;
+    document.body.classList.toggle('chat-open', open);
+    if (open) controls.autoRotatePaused = true;
+    else if (sheet.hidden) { controls.autoRotatePaused = false; controls.lastInteraction = performance.now(); }
+  },
+  holdSpin: () => { controls.autoRotatePaused = true; },
 };
 bootPromise
   .then(() => import('./chat.js'))
