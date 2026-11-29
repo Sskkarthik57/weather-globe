@@ -461,9 +461,30 @@ export function makeTools(api, markers) {
         w.aqi != null ? aqiCategory(w.aqi).color : null)));
       if (rows.length === 1) api.openPlace({ lat: places[0].lat, lon: places[0].lon, name: places[0].name, sub: places[0].sub }, 2.0);
       else framePoints(api, places);
+      // ready-made conclusions: small models copy these far more reliably than they compare numbers
+      const ok = rows.filter(({ w }) => w.mode !== 'none');
+      const best = (val, dir) => {
+        const c = ok.filter((r) => val(r.w) != null);
+        if (c.length < 2) return null;
+        const r = c.reduce((a, b) => (dir * (val(b.w) - val(a.w)) > 0 ? b : a));
+        return r.p.name;
+      };
+      const tempOf = (w) => (w.mode === 'day' ? w.hi : w.t);
+      const comparison = ok.length >= 2 ? Object.fromEntries(Object.entries({
+        warmest: best(tempOf, 1), coolest: best(tempOf, -1),
+        cleanest_air: best((w) => w.aqi, -1), most_polluted_air: best((w) => w.aqi, 1),
+        most_likely_rain: best((w) => w.pop, 1), windiest: best((w) => w.wind, 1),
+        temperature_difference: (() => {
+          const t = ok.map((r) => tempOf(r.w)).filter((v) => v != null);
+          if (t.length < 2) return null;
+          const d = Math.max(...t) - Math.min(...t); // a difference: °F = °C × 9/5, no +32
+          return units.system === 'imperial' ? `${Math.round(d * 9 / 5)} °F` : `${Math.round(d)} °C`;
+        })(),
+      }).filter(([, v]) => v != null)) : null;
       return {
         data: {
           results: rows.map(({ p, w }) => weatherForModel(p, w)),
+          ...(comparison ? { comparison } : {}),
           ...(rows.some(({ w }) => w.aqi != null) ? { aqi_note: 'US AQI: a LOWER number means CLEANER air' } : {}),
           ...(map && !map.ok ? { map_note: `globe map not moved: ${map.reason}` } : {}),
         },
