@@ -201,7 +201,7 @@ export function ollamaHelp() {
       'Install Ollama from ollama.com and start it.',
       `In a terminal run: ollama pull ${OLLAMA_SUGGESTED}`,
       ...(local ? [] : [`Allow this site to use it. In PowerShell: setx OLLAMA_ORIGINS "${origin}" then quit Ollama from the tray and start it again.`]),
-      'Click "Try again".',
+      `Click "Try again".${local ? '' : ' If the browser asks to let this site access apps or devices on your computer / local network, choose Allow.'}`,
     ],
   };
 }
