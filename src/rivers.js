@@ -2,7 +2,7 @@
 // with an animated downstream flow, level-of-detail fading, hover/click picking, and highlighting of
 // a selected river with its tributaries, the river it drains into, its source, mouth and dams.
 import * as THREE from 'three';
-import { latLonToVec3, el, DEG, clamp } from './util.js';
+import { latLonToVec3, el, DEG, clamp, fetchRetry } from './util.js';
 
 const BASE = import.meta.env.BASE_URL + 'rivers/';
 const R = 1.0015;               // lines float just above the surface
@@ -139,18 +139,16 @@ export class Rivers {
   load() {
     if (!this._loading) {
       this.status = 'loading';
-      this._loading = fetch(BASE + 'rivers.json')
-        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+      this._loading = fetchRetry(BASE + 'rivers.json')
         .then((j) => { this._build(j); this.status = 'ok'; })
-        .catch((e) => { this.status = 'error'; this.error = e.message; throw e; });
+        .catch((e) => { this.status = 'error'; this.error = e.message; this._loading = null; throw e; }); // next attempt starts afresh
     }
     return this._loading;
   }
 
   loadDetails() {
     if (!this._details) {
-      this._details = fetch(BASE + 'details.json')
-        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+      this._details = fetchRetry(BASE + 'details.json')
         .then((j) => { this.details = j; return j; });
       this._details.catch(() => { this._details = null; }); // allow a retry on the next click
     }

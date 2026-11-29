@@ -113,6 +113,10 @@ Automated browser test: run it while `npm.cmd run preview` is running, in a seco
 node scripts\check.mjs
 ```
 
+More focused tests: `check-rivers.mjs`, `check-borders.mjs`, and `check-network.mjs` (drops downloads on purpose, as on weak Wi-Fi, and checks that the globe recovers by itself).
+
+**Slow connections:** the site starts with small Earth images and only the forecast hours on screen, then fetches more in the background once the globe is up. Sharper images, rivers, borders and state lines load only when needed (zooming in, turning a layer on, or searching). On a slow connection (Chrome reports the measured speed) the 8k picture is never downloaded. Every download retries by itself if the connection drops or stalls.
+
 ## 4. Put it on the internet for free (GitHub Pages)
 
 **Already done.** The site is live at **https://sskkarthik57.github.io/weather-globe/**. The code is at https://github.com/Sskkarthik57/weather-globe. A GitHub robot checks for new data every hour, free because GitHub Actions is unlimited for public repositories.

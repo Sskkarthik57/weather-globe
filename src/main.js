@@ -16,7 +16,11 @@ import { initSearch } from './search.js';
 import {
   TEMP_RAMP, WIND_RAMP, CYCLONE_COLORS, CYCLONE_NAMES, AQI_CATS, aqiCategory, rampCss, units, store, fmtTemp, fmtSpeedKmh, compass,
   fmtLatLon, latLonToVec3, vec3ToLatLon, subsolarPoint, fmtValid, fmtRelHours, fmtAgo, tempUnit, speedUnit, el, clamp, DEG,
+  fetchRetry, netSpeed,
 } from './util.js';
+
+// Connection speed decides how much is fetched ahead of time ('slow': only what's on screen).
+const NET = netSpeed();
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('globe');
@@ -112,9 +116,7 @@ const fallbackTex = new THREE.DataTexture(new Uint8Array([10, 20, 40, 255]), 1, 
 fallbackTex.needsUpdate = true;
 
 async function loadImageTexture(name, srgb) {
-  const r = await fetch(`${BASE}textures/${name}`);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const bmp = await createImageBitmap(await r.blob());
+  const bmp = await createImageBitmap(await fetchRetry(`${BASE}textures/${name}`, { as: 'blob' }));
   const t = new THREE.Texture(bmp);
   t.flipY = false; // ImageBitmaps can't be flipped on upload; the Earth shader flips v instead
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -137,9 +139,12 @@ function whenIdle() {
   });
 }
 
+// Small 2k images first, so the globe appears quickly on any connection; the sharper ones replace them
+// once the globe is up and idle. On a slow connection only once you zoom in close, where 2k looks soft.
+let zoomedClose = false;
 function wantedTexRes() {
-  const base = tier.earthTex; // '2k' | '4k'
-  return { dayTex: booted && tierName === 'high' && can8k ? '8k' : base, nightTex: base, waterTex: '2k' };
+  const base = !booted || (NET === 'slow' && !zoomedClose) ? '2k' : tier.earthTex; // '2k' | '4k'
+  return { dayTex: booted && tierName === 'high' && can8k && NET === 'fast' ? '8k' : base, nightTex: base, waterTex: '2k' };
 }
 
 /** Load whichever Earth images the current tier wants and swap them in. */
@@ -149,15 +154,19 @@ async function syncEarthTextures(first = false) {
   await Promise.all(Object.keys(want).map(async (k) => {
     const res = want[k];
     if (texRes[k] === res) return;
+    const prevRes = texRes[k];
     texRes[k] = res;
     let t = null;
     try {
       t = await loadImageTexture(files[k](res), k !== 'waterTex');
       if (res === '8k') { await whenIdle(); if (texRes[k] === res) renderer.initTexture(t); } // one upload, while idle
     } catch {
-      setProblem('tex', 'Some Earth imagery failed to load; showing a plain globe.');
+      // a sharper image that didn't arrive: keep the one already shown (tried again next time)
+      if (earth.uniforms[k].value && earth.uniforms[k].value !== fallbackTex) { if (texRes[k] === res) texRes[k] = prevRes; return; }
+      setProblem('tex', 'Some Earth imagery didn’t download (weak connection); showing a plain globe. Reload to try again.');
     } finally { if (first) progress('Loading Earth imagery…'); }
     if (texRes[k] !== res) { t?.dispose(); return; } // superseded by a newer tier change
+    if (t) setProblem('tex', null);
     const old = earth.uniforms[k].value;
     earth.uniforms[k].value = t || fallbackTex;
     if (old && old !== fallbackTex && old !== t) old.dispose();
@@ -201,7 +210,9 @@ const aq = new GridLayer({ maxResident: device.mobile ? 6 : 14 });            //
 const frame = { ready: false, a: 0, b: 0, f: 0 };
 const windFrame = { ready: false, a: 0, b: 0, f: 0 };
 const aqFrame = { ready: false, a: 0, b: 0, f: 0 };
-const PREFETCH_RADIUS = device.mobile ? 2 : Infinity; // steps either side of the current time loaded in the background
+// Forecast steps either side of the current time fetched in the background (after start-up, when idle):
+// all of them only on a fast connection; otherwise just the neighbours (playing fetches ahead as it goes).
+const PREFETCH_RADIUS = NET === 'slow' ? 1 : device.mobile ? 2 : NET === 'fast' ? Infinity : 3;
 let hour = 0;
 let playing = false;
 const PLAY_RATE = 3; // forecast hours per second
@@ -335,6 +346,8 @@ function tick(t) {
     updateWindOpacity();
     for (const f of cameraHooks) f();
   }
+  if (bordersOn && camMoved && controls.dist < 2.7) loadStatesSoon();
+  if (camMoved && booted && !zoomedClose && controls.dist < 2) { zoomedClose = true; if (NET === 'slow') whenIdle().then(() => syncEarthTextures()); }
   if (bordersOn && (camMoved || borders.labelsDirty)) borders.updateLabels(camera, innerWidth, innerHeight, controls.dist, innerWidth < 720 ? 55 : 140);
   if (needsRender || continuous || camMoved) {
     if (windActive) wind.step(dt / 1000, t / 1000);
@@ -538,7 +551,7 @@ function selectCountry(ci, { fly = true } = {}) {
   countryPanel.show(c, countryCtx(c));
   openSheet('country');
   if (fly) frameArea({ lat: c.lat, lon: c.lon }, Math.max(c.radius, 1.2 * DEG), 1.3);
-  borders.loadStates().then(() => { if (countrySel === ci) { countryPanel.show(c, countryCtx(c)); invalidate(); } }).catch(() => {});
+  loadStatesSoon();
   aq.ok && aq.ensure(hour); // so the card can show the air quality at the capital
   renderLegend();
   updateReadout();
@@ -710,20 +723,23 @@ function setLayer(name, on) {
     if (on) {
       const btn = document.querySelector('[data-layer="rivers"]');
       if (rivers.status !== 'ok') btn.classList.add('busy');
+      loadFailed.delete('rivers');
       rivers.load().then(() => {
         btn.classList.remove('busy');
-        setProblem('rivers', null);
         rivers.setVisible(layers.rivers);
         rivers.updateMarkers(camera, innerWidth, innerHeight);
         renderLegend(); invalidate();
+        // warm up the river facts (1.6 MB) so the first click is instant, but not on a slow connection
+        if (NET !== 'slow') whenIdle().then(() => rivers.loadDetails()).catch(() => {});
       }, (e) => {
         btn.classList.remove('busy');
-        setProblem('rivers', `River data could not be loaded (${e.message}).`);
-        layers.rivers = false; btn.setAttribute('aria-pressed', 'false');
+        loadFailed.set('rivers', e.message);
+        renderLegend();
       });
-      rivers.loadDetails().catch(() => {}); // warm up, so the first click shows details instantly
     } else {
       rivers.setHover(-1);
+      loadFailed.delete('rivers');
+      document.querySelector('[data-layer="rivers"]').classList.remove('busy');
       canvas.classList.remove('on-river');
       const showingRiver = !sheet.hidden && !$('pane-river').hidden;
       clearRiver();
@@ -735,22 +751,23 @@ function setLayer(name, on) {
     const btn = document.querySelector('[data-layer="borders"]');
     if (on) {
       if (borders.status !== 'ok') btn.classList.add('busy');
+      loadFailed.delete('borders');
       borders.load().then(() => {
         btn.classList.remove('busy');
-        setProblem('borders', null);
         if (!layers.borders) return;
         borders.setVisible(true);
         borders.playReveal(camera.position);
         renderLegend(); updateReadout(); invalidate();
       }, (e) => {
         btn.classList.remove('busy');
-        setProblem('borders', `Border data could not be loaded (${e.message}).`);
-        layers.borders = false; btn.setAttribute('aria-pressed', 'false');
+        loadFailed.set('borders', e.message);
+        renderLegend();
       });
-      borders.loadStates().then(() => { if (countrySel >= 0) countryPanel.show(borders.countries[countrySel], countryCtx(borders.countries[countrySel])); invalidate(); })
-        .catch((e) => setProblem('states', `State and province borders could not be loaded (${e.message}).`));
+      // state / province lines (another ~0.3 MB) follow once you zoom in or pick a country; see loadStatesSoon
     } else {
       borders.setHover(-1);
+      loadFailed.delete('borders');
+      btn.classList.remove('busy');
       canvas.classList.remove('on-country');
       const showing = !sheet.hidden && !$('pane-country').hidden;
       clearCountry();
@@ -762,6 +779,22 @@ function setLayer(name, on) {
   updateReadout();
   invalidate();
 }
+/** State / province lines: loaded the first time they'd be visible (zoomed in, or a country picked). */
+let statesTried = -1e9;
+function loadStatesSoon() {
+  if (borders.statesStatus === 'ok' || borders.statesStatus === 'loading') return;
+  if (borders.statesStatus === 'error' && performance.now() - statesTried < 20000) return; // after a failure, wait a bit
+  statesTried = performance.now();
+  borders.loadStates().then(() => {
+    if (countrySel >= 0) countryPanel.show(borders.countries[countrySel], countryCtx(borders.countries[countrySel]));
+    renderLegend(); invalidate();
+  }, () => renderLegend()); // shown in the legend; tried again on the next zoom
+  renderLegend();
+}
+
+/** Layers whose data didn't download: name -> message (shown in the legend with a retry button). */
+const loadFailed = new Map();
+
 function disableLayer(name, reason) {
   const b = document.querySelector(`[data-layer="${name}"]`);
   b.disabled = true; b.setAttribute('aria-pressed', 'false'); b.title = reason;
@@ -813,6 +846,15 @@ function renderLegend() {
       el('div', { class: 'lg-cats' }, ...Object.entries(CYCLONE_COLORS).map(([k, c]) =>
         el('span', { class: 'lg-cat', style: `background:${c}`, title: CYCLONE_NAMES[k], text: k.replace('Cat ', 'C') })))));
   }
+  // layers still downloading, or whose download failed (with a retry button)
+  for (const [name, label, obj] of [['rivers', 'Rivers', rivers], ['borders', 'Borders', borders]]) {
+    if (!layers[name] || (obj.status === 'ok' && !loadFailed.has(name))) continue;
+    const failed = loadFailed.get(name);
+    L.append(el('div', { class: `lg lg-load${failed ? ' failed' : ''}`, role: 'status' }, el('span', { class: 'lg-title', text: label }),
+      failed
+        ? el('span', { class: 'lg-note' }, `Didn’t download (${failed}). `, el('button', { class: 'link-btn', text: 'Try again', onclick: () => setLayer(name, true) }))
+        : el('span', { class: 'lg-note' }, el('i', { class: 'lg-spin', 'aria-hidden': 'true' }), 'Loading… on slow Wi-Fi the first time can take a little while')));
+  }
   if (layers.rivers && rivers.status === 'ok') {
     const key = (color, text, cls = '') => el('span', { class: 'lg-key' }, el('i', { class: cls, style: `background:${color}` }), text);
     L.append(el('div', { class: 'lg lg-rivers' }, el('span', { class: 'lg-title', text: 'Rivers' }),
@@ -829,7 +871,11 @@ function renderLegend() {
         key('bd-k-cap0', 'capital'), key('bd-k-cap1', 'state capital'),
         countrySel >= 0 ? key('bd-k-sel', borders.countries[countrySel].name) : null),
       el('div', { class: 'lg-note bd-view-row' }, `${BORDER_VIEWS[borders.view].name} · `,
-        el('button', { class: 'link-btn bd-view-btn', text: `Switch to ${BORDER_VIEWS[other].short}`, onclick: () => setBorderView(other) }))));
+        el('button', { class: 'link-btn bd-view-btn', text: `Switch to ${BORDER_VIEWS[other].short}`, onclick: () => setBorderView(other) })),
+      borders.statesStatus === 'loading' ? el('div', { class: 'lg-note' }, el('i', { class: 'lg-spin', 'aria-hidden': 'true' }), 'Loading state borders…') : null,
+      borders.statesStatus === 'error' ? el('div', { class: 'lg-note' }, 'State borders didn’t download. ',
+        el('button', { class: 'link-btn', text: 'Try again', onclick: () => { statesTried = -1e9; loadStatesSoon(); } })) : null,
+      borders.statesStatus === 'idle' ? el('div', { class: 'lg-note', text: 'Zoom in to see states & provinces' }) : null));
   }
 }
 
@@ -1018,15 +1064,16 @@ async function boot() {
     if (!aq.ok) disableLayer('aq', gridSupported ? (q?.message || 'Air-quality data is unavailable right now.') : oldBrowser);
     else if (q.status === 'stale') setProblem('aq', q.message);
     if (!windData.ok && wind) disableLayer('wind', w?.message || 'Wind data is unavailable right now.');
-    const onStep = (key, label) => (i, s) => {
-      if (s.error) setProblem(key, `Some ${label} hours failed to load (${s.error.message}).`);
+    const onStep = (key, label, layer) => (i, s) => {
+      if (s.error) setProblem(key, `Some ${label} hours didn’t download (${s.error.message}). They’ll be tried again when you move the time slider.`);
+      else if (!layer.steps.some((x) => x.error)) setProblem(key, null);
       markLoaded();
       updateFrame();
       updateReadout();
       refreshCountryWeather();
     };
-    aq.onLoad(onStep('aqstep', 'air-quality'));
-    windData.onLoad(onStep('windstep', 'wind'));
+    aq.onLoad(onStep('aqstep', 'air-quality', aq));
+    windData.onLoad(onStep('windstep', 'wind', windData));
     if (data.ok) {
       slider.max = String(data.maxHour);
       buildLoadSegments();
@@ -1035,14 +1082,17 @@ async function boot() {
       slider.value = String(hour);
       const tick = $('now-tick');
       if (nowH >= 0 && nowH <= data.maxHour) tick.style.left = `calc(8px + (100% - 16px) * ${nowH / data.maxHour})`; else tick.hidden = true;
-      data.onLoad(onStep('step', 'forecast'));
+      data.onLoad(onStep('step', 'forecast', data));
       const [i, j] = data.bracket(hour);
       const wantWind = layers.wind && wind && windData.ok;
       const [first] = await Promise.all([data.request([i, j]), wantWind ? windData.request(windData.bracket(hour)) : null]);
       progress(); progress();
       if (first.every((x) => !x)) setProblem('gfs', `Forecast data could not be downloaded (${data.steps[i].error?.message || 'network error'}).`);
-      data.prefetch(i, PREFETCH_RADIUS);
-      if (wantWind) windData.prefetch(windData.bracket(hour)[0], PREFETCH_RADIUS);
+      // the rest of the forecast trickles in once the globe is up, so it never competes with start-up
+      whenIdle().then(() => {
+        data.prefetch(data.bracket(hour)[0], PREFETCH_RADIUS);
+        if (layers.wind && wind && windData.ok) windData.prefetch(windData.bracket(hour)[0], PREFETCH_RADIUS);
+      });
     } else { progress(); progress(); }
     if (meta.cyclones?.status === 'ok') await cyclones.load();
     else cyclones.setError(meta.cyclones?.message || 'Cyclone data missing.');
@@ -1060,7 +1110,8 @@ async function boot() {
   setHour(hour, false);
   await texPromise;
   booted = true;
-  syncEarthTextures(); // high tier on a capable GPU: fetch the 8k day image in the background
+  // sharper Earth images (4k, or 8k on the high tier with a fast connection) once the globe is up and idle
+  whenIdle().then(() => syncEarthTextures());
 
   // render one frame before revealing, then cinematic intro
   renderer.compile(scene, camera);
@@ -1072,8 +1123,7 @@ async function boot() {
     invalidate();
   });
   if (location.hash === '#fps') setFps(true);
-  // river lines load quietly after start-up, so river names work in search right away
-  whenIdle().then(() => rivers.load()).catch(() => {});
+  // (rivers, borders and states load only when their layer is turned on or someone starts to search)
 }
 const bootPromise = boot().catch((e) => {
   console.error(e);

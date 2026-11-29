@@ -24,8 +24,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "public", "borders")
 NE = "https://naciscdn.org/naturalearth/10m/cultural/"
 
-COUNTRY_TOL = 0.012   # Douglas-Peucker tolerance in degrees (~1.3 km)
-STATE_TOL = 0.015
+COUNTRY_TOL = 0.012   # Douglas-Peucker tolerance in degrees (~1.3 km) for land borders
+COAST_TOL = 0.03      # coastlines (drawn only around the selected country; the Earth image shows them anyway)
+STATE_TOL = 0.025     # state lines are thin dashes: ~2.7 km detail is plenty
 EARTH_KM = 6371.0088
 SHARED_CAPITALS = {("IND", "Punjab"): "Chandigarh", ("IND", "Haryana"): "Chandigarh"}
 VIEWS = [("iso", "ne_10m_admin_0_countries", "FCLASS_ISO"), ("ind", "ne_10m_admin_0_countries_ind", "FCLASS_IN")]
@@ -186,8 +187,9 @@ def build_countries():
     # 4) simplify each arc once, so neighbours stay seamless
     nv0 = sum(len(a) for a in arcs)
     enc = []
-    for a in arcs:
-        s = simplify(a, COUNTRY_TOL)
+    for a, m in zip(arcs, arc_meta):
+        coast = not ((m[0] >= 0 and m[1] >= 0) or (m[2] >= 0 and m[3] >= 0))
+        s = simplify(a, COAST_TOL if coast else COUNTRY_TOL)
         if a[0] == a[-1] and len(s) < 4:  # keep tiny islands as small rings rather than dropping them
             step = max(1, (len(a) - 1) // 3)
             s = a[:-1:step][:3] + [a[0]]

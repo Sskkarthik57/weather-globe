@@ -2,6 +2,8 @@
 // In:  {id, url, nx, ny, channels: [{var, offset, scale}], gpu: [var names for the GPU texture]}
 // Out: {id, q: [Uint16Array per channel], tex: Uint16Array (half floats, gpu channels interleaved)}
 //   or {id, error}
+import { fetchRetry } from './util.js';
+
 const f32 = new Float32Array(1);
 const u32 = new Uint32Array(f32.buffer);
 function toHalf(v) {
@@ -31,9 +33,8 @@ function unpredict(hi, lo, nx, ny) {
 self.onmessage = async (e) => {
   const { id, url, nx, ny, channels, gpu } = e.data;
   try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const stream = r.body.pipeThrough(new DecompressionStream('deflate'));
+    const raw = await fetchRetry(url, { as: 'blob' }); // retries dropped / stalled downloads
+    const stream = raw.stream().pipeThrough(new DecompressionStream('deflate'));
     const buf = new Uint8Array(await new Response(stream).arrayBuffer());
     const n = nx * ny;
     if (buf.length !== n * 2 * channels.length) throw new Error('unexpected file size');

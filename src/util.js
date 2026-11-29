@@ -151,6 +151,58 @@ export function fmtAgo(date) {
   return h < 36 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
+// ---- network
+/** Rough connection speed from the browser (Chrome/Edge/Android; others report nothing -> 'unknown'). */
+export function netSpeed() {
+  const c = typeof navigator !== 'undefined' ? navigator.connection : null;
+  if (!c) return 'unknown';
+  if (c.saveData || /2g|3g/.test(c.effectiveType || '') || (c.downlink && c.downlink < 5)) return 'slow';
+  return c.downlink >= 10 ? 'fast' : 'ok';
+}
+
+/**
+ * fetch() that copes with weak Wi-Fi: gives up on a download that stops receiving data for `stall` ms
+ * (instead of hanging forever) and retries dropped / stalled / server-error downloads with a growing pause.
+ * Returns the body as 'json', 'blob' or 'bytes' (Uint8Array).
+ */
+export async function fetchRetry(url, { as = 'json', tries = 4, stall = 25000, ...init } = {}) {
+  let last;
+  for (let attempt = 0; attempt < tries; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 1200 * attempt * attempt));
+    const ctrl = new AbortController();
+    let timer = 0;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), stall); };
+    try {
+      arm();
+      const r = await fetch(url, { ...init, signal: ctrl.signal });
+      if (!r.ok) {
+        const e = new Error(`HTTP ${r.status}`);
+        if (r.status >= 500 || r.status === 429) { last = e; continue; } // temporary: try again
+        e.permanent = true;
+        throw e;
+      }
+      const reader = r.body.getReader();
+      const chunks = [];
+      let n = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value); n += value.length;
+        arm();
+      }
+      const buf = new Uint8Array(n);
+      for (let i = 0, o = 0; i < chunks.length; o += chunks[i].length, i++) buf.set(chunks[i], o);
+      if (as === 'bytes') return buf;
+      if (as === 'blob') return new Blob([buf], { type: r.headers.get('content-type') || '' });
+      return JSON.parse(new TextDecoder().decode(buf));
+    } catch (e) {
+      if (e.permanent || e instanceof SyntaxError) throw e;
+      last = ctrl.signal.aborted ? new Error('the connection stalled') : e.message === 'Failed to fetch' ? new Error('the connection dropped') : e;
+    } finally { clearTimeout(timer); }
+  }
+  throw last;
+}
+
 export function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {

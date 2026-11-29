@@ -5,14 +5,15 @@
 // Steps far from the current time are evicted on low-memory devices and re-fetched on demand
 // (the browser's HTTP cache usually serves them again instantly).
 import * as THREE from 'three';
+import { fetchRetry } from './util.js';
 
 const BASE = import.meta.env.BASE_URL + 'data/';
 const ABS_BASE = new URL(BASE, location.href).href; // workers resolve URLs against their own location
 
 export async function loadMeta() {
-  const r = await fetch(BASE + 'meta.json', { cache: 'no-cache' });
-  if (!r.ok) throw new Error(`the data index is missing (HTTP ${r.status})`);
-  try { return await r.json(); } catch { throw new Error('the data index is missing or damaged'); }
+  try { return await fetchRetry(BASE + 'meta.json', { cache: 'no-cache' }); } catch (e) {
+    throw new Error(e instanceof SyntaxError ? 'the data index is missing or damaged' : e.message.startsWith('HTTP') ? `the data index is missing (${e.message})` : e.message);
+  }
 }
 
 export const gridSupported = typeof DecompressionStream !== 'undefined' && typeof Worker !== 'undefined';

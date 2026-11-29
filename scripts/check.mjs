@@ -136,17 +136,27 @@ for (const s of sizes) {
     // force the high tier: the 8k day image should load in the background once the globe is idle
     await page.click('[data-quality="high"]');
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => /earth image 8k|not supported/.test(document.getElementById('fps')?.textContent || ''), null, { timeout: 30000 })
-      .catch(() => errors.push('8k day image did not load on the high tier'));
+    // (only on a fast connection: Chrome reports the measured speed; on a slow one the 8k image is skipped on purpose)
+    const fastNet = await page.evaluate(() => (navigator.connection?.downlink ?? 10) >= 10 && !navigator.connection?.saveData);
+    if (fastNet) {
+      await page.waitForFunction(() => /earth image 8k|not supported/.test(document.getElementById('fps')?.textContent || ''), null, { timeout: 30000 })
+        .catch(() => errors.push('8k day image did not load on the high tier'));
+    } else {
+      await page.waitForTimeout(3000);
+      if (/earth image 8k/.test(await page.textContent('#fps'))) errors.push('8k day image loaded on a slow connection');
+    }
     const earthImage = await page.evaluate(() => (document.getElementById('fps')?.textContent.match(/earth image .*/) || [''])[0]);
     await page.mouse.move(s.width / 2, s.height / 2);
     for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, -500); await page.waitForTimeout(40); }
     await page.waitForTimeout(1500);
+    await page.waitForTimeout(6000); // zoomed in close: a sharper image replaces 2k (also on slow connections)
     await page.screenshot({ path: `${out}/${s.name}-7-zoomed-high.png` });
+    const earthImageZoomed = await page.evaluate(() => (document.getElementById('fps')?.textContent.match(/earth image \S+/) || [''])[0]);
+    if (/earth image 2k/.test(earthImageZoomed)) errors.push('zoomed in, but the Earth image is still 2k');
     await page.click('#settings-btn');
     await page.click('[data-quality="auto"]');
     await page.keyboard.press('Escape');
-    extra = { playFrom: t0, playTo: t1, legendImperial: legendF, settingsClosed: await page.isHidden('#settings'), earthImage };
+    extra = { playFrom: t0, playTo: t1, legendImperial: legendF, settingsClosed: await page.isHidden('#settings'), earthImage, earthImageZoomed };
   }
   Object.assign(info, extra);
   console.log(`\n=== ${s.name}`);

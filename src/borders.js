@@ -4,7 +4,7 @@
 // a traced and pulsing outline around the selected country, and collision-free labels for countries,
 // states and their capitals.
 import * as THREE from 'three';
-import { latLonToVec3, el, DEG, clamp } from './util.js';
+import { latLonToVec3, el, DEG, clamp, fetchRetry } from './util.js';
 
 const BASE = import.meta.env.BASE_URL + 'borders/';
 const R = 1.0012;                // lines float just above the surface (rivers sit at 1.0015)
@@ -311,8 +311,7 @@ export class Borders {
   load() {
     if (!this._loading) {
       this.status = 'loading';
-      this._loading = fetch(BASE + 'countries.json')
-        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+      this._loading = fetchRetry(BASE + 'countries.json')
         .then((j) => { this._build(j); this.status = 'ok'; })
         .catch((e) => { this.status = 'error'; this.error = e.message; this._loading = null; throw e; });
     }
@@ -322,7 +321,7 @@ export class Borders {
   loadStates() {
     if (!this._statesLoading) {
       this.statesStatus = 'loading';
-      this._statesLoading = Promise.all([this.load(), fetch(BASE + 'states.json').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })])
+      this._statesLoading = Promise.all([this.load(), fetchRetry(BASE + 'states.json')])
         .then(([, j]) => { this._buildStates(j); this.statesStatus = 'ok'; this.labelsDirty = true; })
         .catch((e) => { this.statesStatus = 'error'; this._statesLoading = null; throw e; });
     }
