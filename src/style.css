@@ -395,30 +395,24 @@ input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px va
 .ro-cap { color: #ffe08a; font-weight: 400; font-size: 11.5px; }
 .search-results .sr-border .sr-kind { color: #ffe08a; border-color: rgba(255, 224, 138, .4); }
 
-.bd-labels { position: absolute; inset: 0; pointer-events: none; }
-.bd-lbl { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; color: var(--text);
-  text-shadow: 0 1px 2px rgba(0,0,0,.95), 0 0 6px rgba(0,0,0,.85), 0 0 14px rgba(0,0,0,.5); animation: bd-in .45s ease both; }
+/* all labels, stars and capital dots are painted on this one canvas (src/borders.js) */
+.bd-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 @keyframes bd-in { from { opacity: 0; filter: blur(3px); } }
-/* centred labels: the box is shifted so its middle sits on the point */
-.bd-country, .bd-state { translate: -50% -50%; }
-.bd-country { font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: rgba(244, 238, 255, .92); }
-.bd-country.hot { font-size: 14px; color: #ffe08a; text-shadow: 0 0 12px rgba(255, 174, 46, .7), 0 1px 2px #000; }
-.bd-state { font-size: 10.5px; font-style: italic; letter-spacing: .03em; color: rgba(222, 230, 243, .9);
-  text-shadow: 0 0 2px #000, 0 1px 3px #000, 0 0 8px rgba(0,0,0,.9); }
-.bd-state.hot { color: #ffe08a; font-weight: 600; font-size: 12.5px; font-style: normal; padding: 2px 9px; border-radius: 999px;
-  background: rgba(8, 10, 14, .78); border: 1px solid rgba(255, 224, 138, .55); box-shadow: 0 0 14px rgba(255, 174, 46, .35); text-shadow: none; }
-.bd-cap0, .bd-cap1 { display: flex; align-items: center; gap: 5px; pointer-events: auto; cursor: pointer; font-size: 11.5px; font-weight: 500; translate: 0 -50%; }
-.bd-cap0 { translate: -9px -50%; }
-.bd-cap1 { translate: -5px -50%; font-size: 10.5px; font-weight: 400; color: rgba(233, 237, 242, .9); }
-.bd-cap0:hover span, .bd-cap1:hover span { color: #ffe08a; text-decoration: underline; text-underline-offset: 2px; }
-.bd-star { position: relative; width: 18px; height: 18px; display: grid; place-items: center; flex: none; }
-.bd-star svg { width: 15px; height: 15px; fill: #ffe08a; stroke: #7a4b00; stroke-width: 1; filter: drop-shadow(0 0 4px rgba(255, 174, 46, .9)); }
-.bd-star::before, .bd-star::after { content: ''; position: absolute; inset: 1px; border-radius: 50%; border: 1.5px solid #ffcf5a; opacity: 0; animation: bd-pulse 2.6s ease-out infinite; }
-.bd-star::after { animation-delay: 1.3s; }
-@keyframes bd-pulse { 0% { transform: scale(.5); opacity: .85; } 100% { transform: scale(2.1); opacity: 0; } }
-.bd-dot { width: 7px; height: 7px; margin: 0 1.5px; border-radius: 50%; flex: none; background: #fff; border: 1.5px solid rgba(8, 10, 14, .85); box-shadow: 0 0 6px rgba(255, 255, 255, .7); }
-.bd-lbl.hot .bd-dot { background: #ffe08a; box-shadow: 0 0 0 3px rgba(255, 224, 138, .25), 0 0 10px #ffae2e; }
-.bd-lbl.hot span { color: #ffe08a; }
+.readout .ro-country .ro-state { width: 14px; height: 3px; border-radius: 2px; background: #8ff7ff; box-shadow: 0 0 8px #14d4ea; }
+
+/* state card (cyan) */
+#pane-state { overflow-x: hidden; }
+.st-hero { margin-bottom: 10px; }
+.st-back { font-size: 12px; padding: 0; margin: 0 0 6px; color: var(--text-2); }
+.st-back:hover { color: var(--accent); }
+.st-swatch { background: #8ff7ff; box-shadow: 0 0 10px #14d4ea; }
+.st-wx { border-color: rgba(143, 247, 255, .25); background: linear-gradient(135deg, rgba(20, 212, 234, .1), rgba(176, 124, 255, .05)); }
+.st-cap { display: inline-flex; align-items: center; gap: 6px; margin-top: 0; }
+.st-cap-dot { width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px rgba(255, 255, 255, .8); }
+.rv-key i.st-key { width: 12px; height: 3px; background: #8ff7ff; box-shadow: 0 0 6px #14d4ea; }
+.st-nb button.drawn { border-color: rgba(143, 247, 255, .2); background: rgba(143, 247, 255, .04); }
+.st-nb button.drawn .rv-trib-name::before { background: #8ff7ff; box-shadow: 0 0 6px #14d4ea; }
+.lg-key i.bd-k-stsel { width: 14px; height: 3px; background: #8ff7ff; box-shadow: 0 0 8px #14d4ea; }
 
 .ct-head { display: flex; gap: 14px; align-items: center; }
 .ct-flag { width: 72px; height: auto; max-height: 52px; object-fit: cover; border-radius: 6px; flex: none; box-shadow: 0 0 0 1px rgba(255,255,255,.12), 0 6px 18px rgba(0,0,0,.5); animation: bd-in .5s ease both; }

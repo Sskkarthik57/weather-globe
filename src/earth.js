@@ -62,6 +62,9 @@ uniform sampler2D dayTex, nightTex, waterTex, dataA, dataB, rampTex, trailTex, a
 uniform vec3 sunDir;
 uniform float dataMix, tempOn, tempOpacity, windOn, atmo, hasData, aqOn, aqMix, hasAq;
 uniform vec2 rampRange;
+uniform sampler2D bdMaskC, bdMaskS;
+uniform float bdOn, bdStOn, bdSel, bdHov, bdStSel, bdStHov, bdSpot, bdTime;
+uniform vec3 bdCSel, bdCHov, bdCSt, bdCStH;
 varying vec2 vUv;
 varying vec3 vN;
 varying vec3 vP;
@@ -117,6 +120,21 @@ void main() {
     col = col * (1.0 - tr.a) + tr.rgb * lit;
   }
 
+  // borders layer: tint the selected / hovered country and state, and dim the rest of the world around a
+  // selected country (masks painted by src/borders.js; R = selected, G = hovered). Done here, in the one
+  // pass that already covers the globe, instead of an extra transparent sphere.
+  if (bdOn > 0.5) {
+    vec2 cm = texture(bdMaskC, iuv).rg;
+    vec2 sm = bdStOn > 0.5 ? texture(bdMaskS, iuv).rg : vec2(0.0);
+    float wave = sin(bdTime * 2.4);
+    float lit = mix(0.6, 1.0, dayAmt);
+    col *= 1.0 - bdSel * (1.0 - cm.r) * bdSpot;
+    col = mix(col, bdCSel * lit, bdSel * cm.r * (0.13 + 0.04 * wave) * (bdStSel > 0.0 ? 0.45 : 1.0));
+    col = mix(col, bdCHov * lit, bdHov * cm.g * 0.1);
+    col = mix(col, bdCSt * lit, bdStSel * sm.r * (0.2 + 0.05 * wave));
+    col = mix(col, bdCStH * lit, bdStHov * sm.g * 0.13);
+  }
+
   // limb haze on the surface
   float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
   float sunSide = atmo > 0.5 ? (0.2 + 0.8 * smoothstep(-0.25, 0.4, NdL)) : 0.6;
@@ -137,6 +155,10 @@ export class Earth {
       tempOn: { value: 1 }, tempOpacity: { value: 0.82 }, windOn: { value: 0 }, atmo: { value: tier.atmosphere }, hasData: { value: 0 },
       aqA: { value: null }, aqB: { value: null }, aqMix: { value: 0 }, aqOn: { value: 0 }, hasAq: { value: 0 },
       aqRamp: { value: makeRampTexture(AQI_RAMP) },
+      // borders layer tints (set by src/borders.js)
+      bdMaskC: { value: null }, bdMaskS: { value: null }, bdOn: { value: 0 }, bdStOn: { value: 0 }, bdSel: { value: 0 }, bdHov: { value: 0 },
+      bdStSel: { value: 0 }, bdStHov: { value: 0 }, bdSpot: { value: 0.3 }, bdTime: { value: 0 },
+      bdCSel: { value: new THREE.Color() }, bdCHov: { value: new THREE.Color() }, bdCSt: { value: new THREE.Color() }, bdCStH: { value: new THREE.Color() },
     };
     this.material = new THREE.ShaderMaterial({ vertexShader: EARTH_VERT, fragmentShader: EARTH_FRAG, uniforms: this.uniforms });
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, tier.segments, tier.segments / 2), this.material);

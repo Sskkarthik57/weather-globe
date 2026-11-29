@@ -3,7 +3,9 @@
 Writes two files into public/borders/ (committed to git; borders change rarely, so run this rarely):
   countries.json  country outlines as a shared-arc topology for two points of view
                   (international/de facto and India's official view), country facts, capitals
-  states.json     state/province boundary lines, states/provinces with their capitals
+  states.json     state/province outlines as shared arcs (the arcs inside a country are the dashed state
+                  lines), states/provinces with capitals, area, neighbours, and population + Wikipedia
+                  title from Wikidata (cached in scripts/.cache; --refresh-wikidata asks again)
 
 Usage:  .venv\\Scripts\\python.exe scripts\\build_borders.py
 """
@@ -18,7 +20,7 @@ import time
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_rivers import cached, read_dbf, read_shp_polylines, simplify, chain_lines, encode, QUANT  # noqa: E402
+from build_rivers import cached, read_dbf, read_shp_polylines, simplify, encode, QUANT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "public", "borders")
@@ -26,7 +28,10 @@ NE = "https://naciscdn.org/naturalearth/10m/cultural/"
 
 COUNTRY_TOL = 0.012   # Douglas-Peucker tolerance in degrees (~1.3 km) for land borders
 COAST_TOL = 0.03      # coastlines (drawn only around the selected country; the Earth image shows them anyway)
-STATE_TOL = 0.025     # state lines are thin dashes: ~2.7 km detail is plenty
+STATE_TOL = 0.03      # state lines are thin dashes: ~3 km detail is plenty
+STATE_EDGE_TOL = 0.02  # state outline along a country border (drawn only around the selected state)
+STATE_COAST_TOL = 0.05  # state outline along the coast (drawn only around the selected state)
+STATE_QUANT = 200     # state coordinates in steps of 0.005° (~0.5 km): plenty for 3-5 km detail, fewer digits
 EARTH_KM = 6371.0088
 SHARED_CAPITALS = {("IND", "Punjab"): "Chandigarh", ("IND", "Haryana"): "Chandigarh"}
 VIEWS = [("iso", "ne_10m_admin_0_countries", "FCLASS_ISO"), ("ind", "ne_10m_admin_0_countries_ind", "FCLASS_IN")]
@@ -100,103 +105,134 @@ def build_countries():
             countries[cidx[a3]]["views"] |= 1 << vi
     print(f"{len(countries)} countries / territories ({', '.join(f'{v}: {len(r)}' for v, r, _ in views)})")
 
-    # 1) every undirected edge -> the (view, country) owners whose outline uses it
-    owners: dict[int, tuple] = {}
-    rings_by_owner = []  # (owner, vi, ci, [vertex keys], [points])
+    # (view, country) owners: o = view * 1000 + country index
+    entries = []
     for vi, (_, rows, geoms) in enumerate(views):
         for r, rings in zip(rows, geoms):
             ci = cidx[r["ADM0_A3"]]
-            o = vi * 1000 + ci
             for ring in rings:
-                pts = [ring[0]]
-                for p in ring[1:]:
-                    if vkey(p) != vkey(pts[-1]):
-                        pts.append(p)
-                if len(pts) < 4:
-                    continue
-                countries[ci]["area"][vi] += ring_area_km2(pts)
-                keys = [vkey(p) for p in pts]
-                for a, b in zip(keys, keys[1:]):
-                    k = ekey(a, b)
-                    t = owners.get(k, ())
-                    if o not in t:
-                        owners[k] = t + (o,)
-                rings_by_owner.append((o, vi, ci, keys, pts))
-    print(f"{len(owners)} distinct edges")
+                entries.append((vi * 1000 + ci, ring))
+    arcs, arc_owners, arc_seam, ring_refs, ring_area = topology(entries)
+    for (o, _), refs, area in zip(entries, ring_refs, ring_area):
+        if refs is None:
+            continue
+        countries[o % 1000]["rings"][o // 1000].append(refs)
+        countries[o % 1000]["area"][o // 1000] += area
+    arc_meta = []
+    for own, seam in zip(arc_owners, arc_seam):
+        per_view = [[], []]
+        for x in own:
+            per_view[x // 1000].append(x % 1000)
+        arc_meta.append((per_view[0] + [-1, -1])[:2] + (per_view[1] + [-1, -1])[:2] + [1 if seam else 0])
+    enc = encode_arcs(arcs, [COUNTRY_TOL if (m[0] >= 0 and m[1] >= 0) or (m[2] >= 0 and m[3] >= 0) else COAST_TOL for m in arc_meta])
+    return views, countries, cidx, arcs, arc_meta, enc
+
+
+# ----------------------------------------------------------------------------- shared-arc topology
+def topology(entries):
+    """entries: [(owner id, ring of (lon, lat))]. Splits every ring into arcs shared between owners
+    (each border stored once, so neighbours stay seamless after simplification).
+    Returns arcs (point lists), arc_owners (tuple of owners per arc), arc_seam (antimeridian / pole cut),
+    ring_refs (per entry: arc references, ~id = reversed; None for degenerate rings) and ring areas (km²)."""
+    # 1) every undirected edge -> the owners whose outline uses it
+    owners: dict[int, tuple] = {}
+    prepared = []
+    for o, ring in entries:
+        pts = [ring[0]]
+        for p in ring[1:]:
+            if vkey(p) != vkey(pts[-1]):
+                pts.append(p)
+        if len(pts) < 4:
+            prepared.append(None)
+            continue
+        keys = [vkey(p) for p in pts]
+        for a, b in zip(keys, keys[1:]):
+            k = ekey(a, b)
+            t = owners.get(k, ())
+            if o not in t:
+                owners[k] = t + (o,)
+        prepared.append((o, keys, pts))
+    shared = sum(1 for t in owners.values() if len(t) > 1)
+    print(f"  {len(owners)} distinct edges, {shared} shared by two outlines")
 
     # 2) split each ring into runs of edges with the same owners; the lowest owner emits each run as an arc
-    arcs, arc_meta, edge_arc = [], [], {}
+    arcs, arc_owners, arc_seam, edge_arc = [], [], [], {}
 
     def runs_of(keys, pts):
-        sig = []
-        for i in range(len(keys) - 1):
-            sig.append((owners[ekey(keys[i], keys[i + 1])], on_seam(pts[i], pts[i + 1])))
+        sig = [(owners[ekey(keys[i], keys[i + 1])], on_seam(pts[i], pts[i + 1])) for i in range(len(keys) - 1)]
         n = len(sig)
         start = next((i for i in range(n) if sig[i] != sig[i - 1]), None)
         if start is None:  # whole ring shares one signature (island, enclave)
-            return [(sig[0], list(range(n + 1)), True)]
+            return [(sig[0], list(range(n + 1)))]
         out, cur = [], [start]
-        for s in range(n):
+        for s in range(1, n):
             i = (start + s) % n
-            if s > 0 and sig[i] != sig[i - 1]:
-                out.append((sig[cur[0]], cur + [i], False))
+            if sig[i] != sig[i - 1]:
+                out.append((sig[cur[0]], cur + [i]))
                 cur = [i]
-            elif s > 0:
+            else:
                 cur.append(i)
-        out.append((sig[cur[0]], cur + [start], False))
+        out.append((sig[cur[0]], cur + [start]))
         return out
 
     all_runs = []
-    for o, vi, ci, keys, pts in rings_by_owner:
+    for e in prepared:
+        if e is None:
+            all_runs.append(None)
+            continue
+        o, keys, pts = e
         runs = runs_of(keys, pts)
-        all_runs.append((o, vi, ci, keys, pts, runs))
-        for (own, seam), idx, closed in runs:
+        all_runs.append(runs)
+        for (own, seam), idx in runs:
             if o != min(own):
                 continue
             aid = len(arcs)
-            arcs.append([pts[i % (len(pts) - 1)] if i == len(pts) - 1 else pts[i] for i in idx])
-            per_view = [[], []]
-            for x in own:
-                per_view[x // 1000].append(x % 1000)
-            meta = []
-            for pv in per_view:
-                meta += (pv + [-1, -1])[:2]
-            arc_meta.append(meta + [1 if seam else 0])
+            arcs.append([pts[i] for i in idx])
+            arc_owners.append(tuple(sorted(own)))
+            arc_seam.append(seam)
             for j in range(len(idx) - 1):
                 a, b = keys[idx[j]], keys[idx[j + 1]]
                 edge_arc[ekey(a, b)] = (aid, a)
 
-    # 3) every ring as a list of arc references (~id = reversed)
-    bad = 0
-    for o, vi, ci, keys, pts, runs in all_runs:
+    # 3) every ring as a list of arc references
+    ring_refs, ring_area = [], []
+    for e, runs in zip(prepared, all_runs):
+        if e is None:
+            ring_refs.append(None)
+            ring_area.append(0.0)
+            continue
+        _, keys, pts = e
         refs = []
-        for _, idx, _ in runs:
+        for _, idx in runs:
             last = None
             for j in range(len(idx) - 1):
                 a, b = keys[idx[j]], keys[idx[j + 1]]
                 aid, start = edge_arc[ekey(a, b)]
                 if aid != last:
                     refs.append(aid if start == a else ~aid)
-                    if last is not None:
-                        bad += 1
                     last = aid
-        countries[ci]["rings"][vi].append(refs)
-    if bad:
-        print(f"  note: {bad} runs map onto more than one arc (pinch points); harmless")
+        ring_refs.append(refs)
+        ring_area.append(ring_area_km2(pts))
+    return arcs, arc_owners, arc_seam, ring_refs, ring_area
 
-    # 4) simplify each arc once, so neighbours stay seamless
-    nv0 = sum(len(a) for a in arcs)
+
+def encode_arcs(arcs, tols, quant=QUANT):
+    """Simplify each arc once (with its own tolerance) and delta-encode it (integers of 1/quant degree)."""
     enc = []
-    for a, m in zip(arcs, arc_meta):
-        coast = not ((m[0] >= 0 and m[1] >= 0) or (m[2] >= 0 and m[3] >= 0))
-        s = simplify(a, COAST_TOL if coast else COUNTRY_TOL)
+    nv0 = sum(len(a) for a in arcs)
+    for a, tol in zip(arcs, tols):
+        s = simplify(a, tol)
         if a[0] == a[-1] and len(s) < 4:  # keep tiny islands as small rings rather than dropping them
             step = max(1, (len(a) - 1) // 3)
             s = a[:-1:step][:3] + [a[0]]
-        enc.append(encode(s))
-    nv = sum(len(e) // 2 for e in enc)
-    print(f"{len(arcs)} arcs, {nv0} -> {nv} vertices")
-    return views, countries, cidx, arcs, arc_meta, enc
+        out, px, py = [], 0, 0
+        for x, y in s:
+            qx, qy = round(x * quant), round(y * quant)
+            out += [qx - px, qy - py]
+            px, py = qx, qy
+        enc.append(out)
+    print(f"  {len(arcs)} arcs, {nv0} -> {sum(len(e) // 2 for e in enc)} vertices")
+    return enc
 
 
 # ----------------------------------------------------------------------------- capitals, states
@@ -236,8 +272,12 @@ def build_states_and_capitals(countries, cidx):
             "n": name, "t": clean(r.get("type_en")), "c": country_of(r.get("adm0_a3"), r.get("gu_a3"), r.get("sov_a3")),
             "x": round(lab[0], 3), "y": round(lab[1], 3), "r": round(min(far, 25.0), 2),
             "ml": r.get("min_label") or 6, "v": vis[0] | vis[1] << 1, "rings": rings, "cap": -1,
+            "q": clean(r.get("wikidataid")), "iso": clean(r.get("iso_3166_2")),
         })
         bbox.append((min(xs), min(ys), max(xs), max(ys)))
+    # drop unnamed rows now, so every index below (capital -> state, arcs -> state) refers to the output list
+    keep = [i for i, s in enumerate(states) if s]
+    states, bbox = [states[i] for i in keep], [bbox[i] for i in keep]
 
     caps = []
     for r in prows:
@@ -261,7 +301,7 @@ def build_states_and_capitals(countries, cidx):
         caps.append({"n": clean(r.get("NAME_EN")) or r["NAME"], "x": round(r["LONGITUDE"], 4), "y": round(r["LATITUDE"], 4),
                      "k": [kind(k_iso), kind(k_ind)], "c": ci, "s": -1, "p": int(r.get("POP_MAX") or 0),
                      "z": r.get("MIN_ZOOM") or 7, "a1": r.get("ADM1NAME"), "pri": (r.get("FEATURECLA") or "").startswith("Admin-0 capital") and not (r.get("FEATURECLA") or "").endswith("alt")})
-    print(f"{sum(1 for s in states if s)} states/provinces, {len(caps)} capitals")
+    print(f"{len(states)} states/provinces, {len(caps)} capitals")
 
     # a unit drawn as its own country but without a national capital in a view (Kosovo and Somaliland in
     # the international file, Puerto Rico, Faroe Is., Aland): its biggest capital becomes its capital there
@@ -318,54 +358,85 @@ def build_states_and_capitals(countries, cidx):
     return states, caps
 
 
-def build_state_lines(cidx):
-    rows, geoms = load("ne_10m_admin_1_states_provinces_lines")
-    groups: dict[tuple, list] = {}
-    seen = set()
-    dup = 0
-    for r, parts in zip(rows, geoms):
-        cls = r.get("FEATURECLA") or ""
-        if cls in ("Admin-1 boundary indicator",) or not parts:
+def build_state_topology(states):
+    """State/province outlines as shared arcs: the arcs between two states of one country are the dashed
+    state lines; all arcs of a state make its outline when it is selected. Also: area and neighbours."""
+    print("states topology:")
+    # islets (< ~40 km²) are left out of the state shapes (they stay in the country layer): about half of all
+    # state rings are islets, and they'd cost more download than everything else; a state keeps its largest ring
+    entries = []
+    for si, s in enumerate(states):
+        areas = [abs(ring_area_km2(r)) for r in s["rings"]]
+        big = max(range(len(areas)), key=areas.__getitem__) if areas else -1
+        entries += [(si, r) for k, r in enumerate(s["rings"]) if areas[k] >= 40 or k == big]
+    arcs, arc_owners, arc_seam, ring_refs, ring_area = topology(entries)
+    for s in states:
+        s["g"], s["area"], s["nb"] = [], 0.0, set()
+    for (si, _), refs, area in zip(entries, ring_refs, ring_area):
+        if refs is not None:
+            states[si]["g"].append(refs)
+            states[si]["area"] += area
+    meta, tols = [], []
+    for own, seam in zip(arc_owners, arc_seam):
+        a, b = (list(own) + [-1, -1])[:2]
+        if b >= 0:
+            states[a]["nb"].add(b)
+            states[b]["nb"].add(a)
+        inner = b >= 0 and states[a]["c"] == states[b]["c"]
+        # dashed line only inside a country; it appears when zoomed in about as far as the states' labels do
+        mz = round(max(states[a]["ml"], states[b]["ml"]) * 10) if inner else 0
+        meta += [a, b, mz, 1 if seam else 0]   # 4 numbers per arc: two states (-1: none), min zoom x10, seam
+        tols.append(STATE_TOL if inner else STATE_EDGE_TOL if b >= 0 else STATE_COAST_TOL)
+    enc = encode_arcs(arcs, tols, STATE_QUANT)
+    return enc, meta
+
+
+WD_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache", "states_wikidata.json")
+Q_STATE = """SELECT ?s ?pop ?date ?rank ?wp WHERE {
+  VALUES ?s { %s }
+  OPTIONAL { ?s p:P1082 ?st . ?st ps:P1082 ?pop ; wikibase:rank ?rank . OPTIONAL { ?st pq:P585 ?date } }
+  OPTIONAL { ?wp schema:about ?s ; schema:isPartOf <https://en.wikipedia.org/> . }
+}"""
+
+
+def state_wikidata(states):
+    """Population (latest non-deprecated, preferred first) and English Wikipedia title per state, from Wikidata.
+    Cached in scripts/.cache (pass --refresh-wikidata to ask again)."""
+    from build_rivers import run_batched, qid, num  # noqa: PLC0415  (network helpers, only needed here)
+    ids = sorted({s["q"] for s in states if s.get("q")})
+    if os.path.exists(WD_CACHE) and "--refresh-wikidata" not in sys.argv:
+        with open(WD_CACHE, encoding="utf-8") as f:
+            out = json.load(f)
+        if all(q in out for q in ids):
+            print(f"Wikidata: reusing {WD_CACHE}")
+            return out
+    print(f"Wikidata: population and Wikipedia titles for {len(ids)} states (a few minutes)")
+    best: dict[str, dict] = {q: {} for q in ids}
+    for r in run_batched(Q_STATE, ids, size=80):
+        q = qid(r["s"])
+        d = best.setdefault(q, {})
+        if r.get("wp") and not d.get("wiki"):
+            import urllib.parse  # noqa: PLC0415
+            d["wiki"] = urllib.parse.unquote(r["wp"].rsplit("/", 1)[-1])
+        pop = num(r.get("pop"))
+        if pop is None or r.get("rank", "").endswith("Deprecated"):
             continue
-        vis = [visible_in(r, f, "FEATURECLA")[0] for f in ("FCLASS_ISO", "FCLASS_IN")]
-        mask = vis[0] | vis[1] << 1
-        if not mask:
-            continue
-        ci = cidx.get(r.get("ADM0_A3"), cidx.get(r.get("SOV_A3"), -1))
-        mz = round(min(11.0, max(3.0, r.get("MIN_ZOOM") or 8)), 1)
-        for part in parts:
-            # drop pieces already drawn by another line record (rare overlaps in the source)
-            keep = [part[0]]
-            for p, q in zip(part, part[1:]):
-                k = ekey(vkey(p), vkey(q))
-                if k in seen:
-                    dup += 1
-                    if len(keep) >= 2:
-                        groups.setdefault((ci, mz, mask), []).append(keep)
-                    keep = [q]
-                    continue
-                seen.add(k)
-                keep.append(q)
-            if len(keep) >= 2:
-                groups.setdefault((ci, mz, mask), []).append(keep)
-    lines = []
-    nv0 = nv = 0
-    for (ci, mz, mask), ls in groups.items():
-        for c in chain_lines(ls):
-            nv0 += len(c)
-            s = simplify(c, STATE_TOL)
-            if len(s) >= 2 and not (len(s) == 2 and s[0] == s[1]):
-                nv += len(s)
-                lines.append([encode(s), ci, int(mz * 10), mask])
-    print(f"state lines: {len(lines)} polylines, {nv0} -> {nv} vertices ({dup} duplicate edges skipped)")
-    return lines
+        score = (r.get("rank", "").endswith("Preferred"), r.get("date") or "", pop)
+        if score > tuple(d.get("score", (False, "", 0))):
+            d["score"], d["pop"], d["year"] = list(score), int(pop), int(r["date"][:4]) if r.get("date") else None
+    out = {q: {k: v for k, v in d.items() if k != "score"} for q, d in best.items()}
+    os.makedirs(os.path.dirname(WD_CACHE), exist_ok=True)
+    with open(WD_CACHE, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    return out
 
 
 # ----------------------------------------------------------------------------- main
 def main():
     views, countries, cidx, arcs, arc_meta, enc = build_countries()
     states, caps = build_states_and_capitals(countries, cidx)
-    lines = build_state_lines(cidx)
+    state_arcs, state_arc_meta = build_state_topology(states)
+    wd = state_wikidata(states)
 
     # framing radius: how far the main landmass reaches from the label point
     for c in countries:
@@ -386,8 +457,7 @@ def main():
 
     state_count: dict[int, int] = {}
     for s in states:
-        if s:
-            state_count[s["c"]] = state_count.get(s["c"], 0) + 1
+        state_count[s["c"]] = state_count.get(s["c"], 0) + 1
 
     meta = {"generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "quant": QUANT,
             "views": [v for v, _, _ in VIEWS],
@@ -417,10 +487,23 @@ def main():
     with open(os.path.join(OUT, "countries.json"), "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "countries": out_countries, "capitals": out_caps, "arcs": enc, "arcMeta": flat_meta},
                   f, ensure_ascii=False, separators=(",", ":"))
-    out_states = [[s["n"], s["t"], s["c"], s["x"], s["y"], s["r"], s["ml"], s["v"], s["cap"]] if s else None for s in states]
-    out_states = [s for s in out_states if s]
+    out_states, types = [], []
+    for s in states:
+        w = wd.get(s.get("q") or "", {})
+        if s["t"] not in types:
+            types.append(s["t"])
+        wiki = w.get("wiki")
+        # [name, type index, country, lon, lat, radius, min label zoom, views, capital, area km², population,
+        #  population year, Wikipedia title (1 = same as name), ISO 3166-2, rings (arc refs)]
+        #  (neighbours aren't stored: the browser reads them off the arcs two states share)
+        out_states.append([s["n"], types.index(s["t"]), s["c"], s["x"], s["y"], s["r"], s["ml"], s["v"], s["cap"],
+                           round(abs(s["area"])), w.get("pop"), w.get("year"), 1 if wiki == s["n"] else wiki, s.get("iso"), s["g"]])
+    print(f"  {sum(1 for s in out_states if s[10])} states with population, {sum(1 for s in out_states if s[12])} with a Wikipedia article")
+    meta_s = dict(meta, quant=STATE_QUANT, sources=meta["sources"] + ["Wikidata (CC0): state population and Wikipedia links"])
     with open(os.path.join(OUT, "states.json"), "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "states": out_states, "lines": lines}, f, ensure_ascii=False, separators=(",", ":"))
+        # column by column (compresses better than row by row): cols[k][i] is field k of state i
+        json.dump({"meta": meta_s, "types": types, "cols": [list(col) for col in zip(*out_states)], "arcs": state_arcs, "arcMeta": state_arc_meta},
+                  f, ensure_ascii=False, separators=(",", ":"))
     for fn in ("countries.json", "states.json"):
         print(f"  {fn}: {os.path.getsize(os.path.join(OUT, fn)) / 1e6:.2f} MB")
 

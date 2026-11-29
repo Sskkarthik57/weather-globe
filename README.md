@@ -84,7 +84,7 @@ It writes compact `.bin` files into `public\data` (about 34 MB in total for 25 t
 .\.venv\Scripts\python.exe scripts\build_rivers.py
 ```
 
-**Border data** (`public\borders`) works the same way. To rebuild it (about 1 minute, downloads about 35 MB from Natural Earth the first time), run:
+**Border data** (`public\borders`) works the same way. To rebuild it (about 1 minute, downloads about 35 MB from Natural Earth the first time; the first run also asks Wikidata for every state's population and Wikipedia page, about 10 minutes, then caches the answers), run:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_borders.py
@@ -195,7 +195,9 @@ Answers on a laptop CPU take roughly 30–90 seconds. Opening the chat starts a 
 
 Settings (⚙) also has a quality override (Auto / Low / Med / High), °C or °F, the view for disputed borders, and auto-rotate on or off.
 
-With **Borders** on, clicking a country opens its card; clicking the same country again gives the local forecast for that spot. Click a capital's star or dot for its forecast.
+With **Borders** on, clicking a country opens its card (gold outline). Then click a state or province inside it for the state card (cyan outline): Wikipedia photo and summary, capital, population, area, the weather in its capital, and its neighbours (click one to jump there; "← country" goes back). Clicking the selected state again gives the local forecast for that spot. Click a capital's star or dot for its forecast. You can also search for a state, e.g. "Telangana".
+
+The borders layer is built to stay smooth on ordinary laptops: its files are unpacked in a background worker, all labels are painted on a single canvas, and the country / state highlight is part of the Earth's own shader.
 
 ## What's in the folder
 

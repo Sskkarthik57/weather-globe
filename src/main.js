@@ -11,7 +11,7 @@ import { PlacePanel } from './panel.js';
 import { Rivers, RIVER_COLORS } from './rivers.js';
 import { RiverPanel } from './riverpanel.js';
 import { Borders, BORDER_COLORS, VIEWS as BORDER_VIEWS } from './borders.js';
-import { CountryPanel } from './countrypanel.js';
+import { CountryPanel, StatePanel } from './countrypanel.js';
 import { initSearch } from './search.js';
 import {
   TEMP_RAMP, WIND_RAMP, CYCLONE_COLORS, CYCLONE_NAMES, AQI_CATS, aqiCategory, rampCss, units, store, fmtTemp, fmtSpeedKmh, compass,
@@ -84,6 +84,8 @@ scene.add(rivers.group);
 
 const borders = new Borders($('markers'), {
   sunDir: earth.uniforms.sunDir,
+  earth: earth.uniforms,
+  mobile: device.mobile,
   onCapital: (k) => openPlace({ lat: k.lat, lon: k.lon, name: k.name, sub: borders.countries[k.country]?.name }, Math.min(controls.dist, 1.8), { keepCountry: true }),
 });
 borders.setView(Math.max(0, BORDER_VIEWS.findIndex((v) => v.key === store.get('borderView', 'ind'))));
@@ -246,6 +248,15 @@ const countryPanel = new CountryPanel($('pane-country'), {
   weather: (lat, lon) => capitalWeather(lat, lon),
 });
 
+let stateSel = -1;                // index of the selected state / province, or -1
+const statePanel = new StatePanel($('pane-state'), {
+  back: () => { clearState(); openSheet('country'); },
+  state: (s) => selectState(s),
+  fly: (lat, lon, dist) => { controls.flyTo(lat, lon, dist); invalidate(); },
+  forecast: (k) => openPlace({ lat: k.lat, lon: k.lon, name: k.name, sub: borders.states[stateSel]?.name }, 1.8, { keepCountry: true }),
+  weather: (lat, lon) => capitalWeather(lat, lon),
+});
+
 // ------------------------------------------------------------------ frame / time
 const sunLL = { lat: 0, lon: 0 };
 function validDate(h) { return runBase ? new Date(runBase.getTime() + h * 3600e3) : new Date(); }
@@ -313,7 +324,7 @@ function setHour(h, fromSlider) {
 }
 
 // ------------------------------------------------------------------ render loop (on demand)
-let rafId = 0, needsRender = true, lastT = performance.now(), prevContinuous = false;
+let rafId = 0, needsRender = true, lastT = performance.now(), prevContinuous = false, lastRenderT = 0;
 const fpsBox = $('fps');
 let fpsTimer = 0;
 
@@ -338,7 +349,11 @@ function tick(t) {
   if (riversOn) rivers.step(dt / 1000, controls.dist, camera, innerHeight, !reduceMotion);
   const bordersOn = layers.borders && borders.status === 'ok';
   if (bordersOn) borders.step(dt / 1000, controls.dist, camera, innerHeight, !reduceMotion);
-  const continuous = windActive || playing || controls.moving || (riversOn && !reduceMotion) || (bordersOn && !reduceMotion && borders.animating);
+  const bordersAnim = bordersOn && !reduceMotion && borders.animating;
+  const otherAnim = windActive || playing || controls.moving || (riversOn && !reduceMotion);
+  const continuous = otherAnim || bordersAnim;
+  // a selected outline gently pulsing on a still globe: redraw the 3D scene at ~30 fps instead of 60
+  const restFrame = bordersAnim && !otherAnim && borders.pulseOnly && !needsRender && !camMoved && t - lastRenderT < 32;
   if (camMoved) {
     cyclones.updateMarkers(camera, innerWidth, innerHeight);
     rivers.updateMarkers(camera, innerWidth, innerHeight);
@@ -348,18 +363,24 @@ function tick(t) {
   }
   if (bordersOn && camMoved && controls.dist < 2.7) loadStatesSoon();
   if (camMoved && booted && !zoomedClose && controls.dist < 2) { zoomedClose = true; if (NET === 'slow') whenIdle().then(() => syncEarthTextures()); }
-  if (bordersOn && (camMoved || borders.labelsDirty)) borders.updateLabels(camera, innerWidth, innerHeight, controls.dist, innerWidth < 720 ? 55 : 140);
-  if (needsRender || continuous || camMoved) {
+  // labels are painted on their own canvas: when the camera is still, pulsing stars and fade-ins repaint just
+  // that canvas (about 30 times a second), not the 3D scene
+  const labelAnim = bordersOn && !reduceMotion && borders.labelsAnimating;
+  if (bordersOn && (camMoved || borders.labelsDirty || (labelAnim && t - borders.lastDraw > 32))) {
+    borders.updateLabels(camera, innerWidth, innerHeight, controls.dist, innerWidth < 720 ? 55 : 140, t, !reduceMotion);
+  }
+  if ((needsRender || continuous || camMoved) && !restFrame) {
     if (windActive) wind.step(dt / 1000, t / 1000);
     renderer.setRenderTarget(null);
     renderer.clear();
     renderer.render(scene, camera);
     needsRender = false;
+    lastRenderT = t;
     if (continuous && prevContinuous) quality.frame(dt);
   }
   prevContinuous = continuous;
   if (settings.fps && t - fpsTimer > 500) { fpsTimer = t; updateFpsBox(continuous); }
-  rafId = (continuous || needsRender) && !document.hidden ? requestAnimationFrame(tick) : 0;
+  rafId = (continuous || needsRender || labelAnim) && !document.hidden ? requestAnimationFrame(tick) : 0;
 }
 
 function updateFpsBox(continuous = prevContinuous) {
@@ -444,14 +465,23 @@ function updateReadout(touch = false) {
   const ri = controls.dragging || touch ? -1 : pickRiver(ll, 7);
   if (rivers.setHover(ri)) invalidate();
   canvas.classList.toggle('on-river', ri >= 0);
-  const ci = controls.dragging || touch || ri >= 0 || hover.x < 0 ? -1 : pickCountry(ll);
-  if (borders.setHover(ci)) invalidate();
-  canvas.classList.toggle('on-country', ci >= 0);
+  const idle = controls.dragging || touch || hover.x < 0;
+  const capHit = idle ? null : borders.capitalAt(hover.x, hover.y);          // a capital's star / dot or its name
+  const ci = idle || ri >= 0 || capHit ? -1 : pickCountry(ll);
+  // inside the selected country, the state under the cursor (a click opens it)
+  const si = ci >= 0 && ci === countrySel ? borders.stateAt(ll.lat, ll.lon) : -1;
+  const st = si >= 0 && borders.states[si].country === ci ? borders.states[si] : null;
+  let changed = borders.setHover(st ? -1 : ci);
+  changed = borders.setStateHover(st ? si : -1) || changed;
+  if (changed) invalidate();
+  canvas.classList.toggle('on-country', ci >= 0 || !!capHit);
   if (!ll || (controls.dragging && !touch)) { if (!touch) readout.hidden = true; return; }
   const country = ci >= 0 ? borders.countries[ci] : null;
-  const capName = country ? borders.capitals[country.caps.find((k) => borders.capitals[k].kinds[borders.view] === 0) ?? country.caps[0]]?.name : null;
+  const capName = country ? capitalsOf(country)[0]?.name : null;
   readout.innerHTML = (ri >= 0 ? `<div class="ro-river"><span class="ro-wave"></span>${escapeHtml(rivers.rivers[ri].name)}<span class="ro-hint">click for details</span></div>` : '') +
-    (country ? `<div class="ro-river ro-country"><span class="ro-border"></span>${escapeHtml(country.name)}${capName ? `<span class="ro-cap">★ ${escapeHtml(capName)}</span>` : ''}<span class="ro-hint">${ci === countrySel ? 'selected' : 'click for details'}</span></div>` : '') +
+    (capHit ? `<div class="ro-river ro-country"><span class="ro-cap">★</span>${escapeHtml(capHit.name)}<span class="ro-hint">click for the forecast</span></div>` : '') +
+    (st ? `<div class="ro-river ro-country"><span class="ro-state"></span>${escapeHtml(st.name)}${st.capName ? `<span class="ro-cap">★ ${escapeHtml(st.capName)}</span>` : ''}<span class="ro-hint">${si === stateSel ? 'selected · click for the local forecast' : 'click for details'}</span></div>`
+      : country ? `<div class="ro-river ro-country"><span class="ro-border"></span>${escapeHtml(country.name)}${capName ? `<span class="ro-cap">★ ${escapeHtml(capName)}</span>` : ''}<span class="ro-hint">${ci === countrySel ? 'click a state for details' : 'click for details'}</span></div>` : '') +
     readoutText(ll);
   readout.hidden = false;
   const w = readout.offsetWidth, h = readout.offsetHeight;
@@ -471,12 +501,21 @@ function handleTap(x, y, type) {
     clearTimeout(readoutTimer);
     readoutTimer = setTimeout(() => { readout.hidden = true; hover.x = -1; }, 2600);
   }
+  // borders layer on: a capital's star / dot (or its name) opens its forecast
+  const cap = borders.capitalAt(x, y);
+  if (cap) { borders.onCapital(cap); return; }
   // rivers layer on: a click on (or near) a river opens the river instead of the local forecast
   const ri = pickRiver(ll, type === 'mouse' ? 8 : 18);
   if (ri >= 0) { selectRiver(ri); return; }
-  // borders layer on: a click on a country opens its card (a second click on it opens the local forecast)
+  // borders layer on: a click on a country opens its card; inside the selected country, a click opens the
+  // state under it; a click on the selected state opens the local forecast for that spot
   const ci = pickCountry(ll);
   if (ci >= 0 && ci !== countrySel) { selectCountry(ci); return; }
+  if (ci >= 0) {
+    const si = borders.stateAt(ll.lat, ll.lon);
+    if (si >= 0 && si !== stateSel && borders.states[si].country === ci) { selectState(borders.states[si]); return; }
+    if (si < 0 && borders.statesStatus !== 'ok') { loadStatesSoon(); return; } // states still on their way
+  }
   openPlace({ lat: ll.lat, lon: ll.lon }, undefined, { keepCountry: ci >= 0 });
 }
 
@@ -546,6 +585,7 @@ function selectCountry(ci, { fly = true } = {}) {
   if (!layers.borders) setLayer('borders', true);
   clearRiver();
   selected = null; updatePin();
+  if (countrySel !== ci) clearState();
   countrySel = ci;
   borders.select(ci);
   countryPanel.show(c, countryCtx(c));
@@ -558,16 +598,41 @@ function selectCountry(ci, { fly = true } = {}) {
   invalidate();
 }
 
-/** A state or province picked in the card or in search: select its country, fly there, highlight its label. */
-function selectState(s) {
+/** Select a state or province (clicked inside its selected country, picked in a card, or searched):
+ *  cyan traced outline and tint, fly to it, and open its card. Its country stays selected. */
+function selectState(s, { fly = true } = {}) {
+  if (!s) return;
+  if (!layers.borders) setLayer('borders', true);
   if (countrySel !== s.country) selectCountry(s.country, { fly: false });
-  borders.setActiveState(s.i);
+  stateSel = s.i;
+  borders.selectState(s.i);
   countryPanel.focusState(s.i);
-  frameArea({ lat: s.lat, lon: s.lon }, Math.max(s.radius, 0.6 * DEG), 1.16);
+  statePanel.show(s, stateCtx(s));
+  openSheet('state');
+  if (fly) frameArea({ lat: s.lat, lon: s.lon }, Math.max(s.radius, 0.6 * DEG), 1.16);
+  renderLegend();
+  updateReadout();
+  invalidate();
+}
+
+function stateCtx(s) {
+  return {
+    country: borders.countries[s.country], capital: borders.capitals[s.cap] || null, countries: borders.countries,
+    neighbours: s.neighbours.map((n) => borders.states[n]).filter((n) => borders.stateInView(n)),
+  };
+}
+
+function clearState() {
+  if (stateSel < 0) return;
+  stateSel = -1;
+  borders.selectState(-1);
+  $('tab-state').hidden = true;
+  renderLegend();
   invalidate();
 }
 
 function clearCountry() {
+  clearState();
   if (countrySel < 0) return;
   countrySel = -1;
   borders.select(-1);
@@ -589,8 +654,8 @@ function capitalWeather(lat, lon) {
 
 let wxTimer = 0;
 function refreshCountryWeather() {
-  if (countrySel < 0 || sheet.hidden || $('pane-country').hidden || wxTimer) return;
-  wxTimer = setTimeout(() => { wxTimer = 0; countryPanel.refreshWeather(); }, playing ? 400 : 60);
+  if (countrySel < 0 || sheet.hidden || ($('pane-country').hidden && $('pane-state').hidden) || wxTimer) return;
+  wxTimer = setTimeout(() => { wxTimer = 0; countryPanel.refreshWeather(); statePanel.refreshWeather(); }, playing ? 400 : 60);
 }
 
 function clearRiver() {
@@ -654,14 +719,15 @@ const sheet = $('sheet');
 function openSheet(tab) {
   sheet.hidden = false;
   controls.autoRotatePaused = true;
-  for (const [t, pane] of [['place', 'pane-place'], ['storms', 'pane-storms'], ['river', 'pane-river'], ['country', 'pane-country']]) {
+  for (const [t, pane] of [['place', 'pane-place'], ['storms', 'pane-storms'], ['river', 'pane-river'], ['country', 'pane-country'], ['state', 'pane-state']]) {
     $(`tab-${t}`).setAttribute('aria-selected', String(t === tab));
     $(pane).hidden = t !== tab;
   }
   $('tab-place').hidden = !selected;
   $('tab-river').hidden = riverSel < 0;
   $('tab-country').hidden = countrySel < 0;
-  if (tab === 'country') refreshCountryWeather();
+  $('tab-state').hidden = stateSel < 0;
+  if (tab === 'country' || tab === 'state') refreshCountryWeather();
 }
 function closeSheet() {
   sheet.hidden = true;
@@ -678,6 +744,7 @@ $('tab-place').addEventListener('click', () => openSheet('place'));
 $('tab-storms').addEventListener('click', () => openSheet('storms'));
 $('tab-river').addEventListener('click', () => openSheet('river'));
 $('tab-country').addEventListener('click', () => openSheet('country'));
+$('tab-state').addEventListener('click', () => openSheet('state'));
 document.querySelector('.tabs').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   const tabs = [...document.querySelectorAll('.tabs [role=tab]')].filter((t) => !t.hidden);
@@ -769,7 +836,7 @@ function setLayer(name, on) {
       loadFailed.delete('borders');
       btn.classList.remove('busy');
       canvas.classList.remove('on-country');
-      const showing = !sheet.hidden && !$('pane-country').hidden;
+      const showing = !sheet.hidden && (!$('pane-country').hidden || !$('pane-state').hidden);
       clearCountry();
       if (showing) { if (selected) openSheet('place'); else if (layers.cyclones) openSheet('storms'); else closeSheet(); }
       borders.setVisible(false);
@@ -785,12 +852,14 @@ function loadStatesSoon() {
   if (borders.statesStatus === 'ok' || borders.statesStatus === 'loading') return;
   if (borders.statesStatus === 'error' && performance.now() - statesTried < 20000) return; // after a failure, wait a bit
   statesTried = performance.now();
-  borders.loadStates().then(() => {
-    if (countrySel >= 0) countryPanel.show(borders.countries[countrySel], countryCtx(borders.countries[countrySel]));
-    renderLegend(); invalidate();
-  }, () => renderLegend()); // shown in the legend; tried again on the next zoom
+  borders.loadStates().catch(() => renderLegend()); // shown in the legend; tried again on the next zoom
   renderLegend();
 }
+// however the states were started (zoom, a country picked, typing in search), refresh what shows them
+borders.onStates = () => {
+  if (countrySel >= 0) countryPanel.show(borders.countries[countrySel], countryCtx(borders.countries[countrySel]));
+  renderLegend(); updateReadout(); invalidate();
+};
 
 /** Layers whose data didn't download: name -> message (shown in the legend with a retry button). */
 const loadFailed = new Map();
@@ -869,7 +938,9 @@ function renderLegend() {
     L.append(el('div', { class: 'lg lg-borders' }, el('span', { class: 'lg-title', text: 'Borders' }),
       el('div', { class: 'lg-keys' }, key('bd-k-country', 'country'), key('bd-k-state', 'state / province'),
         key('bd-k-cap0', 'capital'), key('bd-k-cap1', 'state capital'),
-        countrySel >= 0 ? key('bd-k-sel', borders.countries[countrySel].name) : null),
+        countrySel >= 0 ? key('bd-k-sel', borders.countries[countrySel].name) : null,
+        stateSel >= 0 ? key('bd-k-stsel', borders.states[stateSel].name) : null),
+      countrySel >= 0 && stateSel < 0 && borders.statesStatus === 'ok' ? el('div', { class: 'lg-note', text: `Click a state or province inside ${borders.countries[countrySel].name} for its details` }) : null,
       el('div', { class: 'lg-note bd-view-row' }, `${BORDER_VIEWS[borders.view].name} · `,
         el('button', { class: 'link-btn bd-view-btn', text: `Switch to ${BORDER_VIEWS[other].short}`, onclick: () => setBorderView(other) })),
       borders.statesStatus === 'loading' ? el('div', { class: 'lg-note' }, el('i', { class: 'lg-spin', 'aria-hidden': 'true' }), 'Loading state borders…') : null,
@@ -886,6 +957,8 @@ function setBorderView(vi) {
   radio('data-bview', BORDER_VIEWS[vi].key);
   if (countrySel >= 0 && borders.selected < 0) clearCountry();             // that country isn't drawn in this view
   else if (countrySel >= 0) countryPanel.show(borders.countries[countrySel], countryCtx(borders.countries[countrySel]));
+  if (stateSel >= 0 && borders.stSelected < 0) clearState();               // nor that state
+  else if (stateSel >= 0) statePanel.show(borders.states[stateSel], stateCtx(borders.states[stateSel]));
   if (layers.borders && borders.status === 'ok') borders.playReveal(camera.position);
   renderLegend(); updateReadout(); invalidate();
 }
@@ -940,7 +1013,7 @@ for (const b of settingsBox.querySelectorAll('[data-units]')) {
   b.addEventListener('click', () => {
     units.system = b.dataset.units; store.set('units', units.system);
     radio('data-units', units.system);
-    renderLegend(); updateReadout(); panel.rerender(); cyclones.renderList(); riverPanel.rerender(); countryPanel.rerender();
+    renderLegend(); updateReadout(); panel.rerender(); cyclones.renderList(); riverPanel.rerender(); countryPanel.rerender(); statePanel.rerender();
   });
 }
 for (const b of settingsBox.querySelectorAll('[data-bview]')) {

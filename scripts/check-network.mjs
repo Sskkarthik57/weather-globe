@@ -1,4 +1,4 @@
-// Weak-Wi-Fi test: drops downloads on purpose and checks that the app recovers by itself (retries) or,
+﻿// Weak-Wi-Fi test: drops downloads on purpose and checks that the app recovers by itself (retries) or,
 // when a file never arrives, says so in the legend with a working "Try again".
 // Run while `npm.cmd run preview` is running:  node scripts/check-network.mjs [url]
 import { chromium } from 'playwright-core';
@@ -23,10 +23,13 @@ const banner = (page) => page.evaluate(() => (document.getElementById('banner').
     return route.continue();
   });
   await page.goto(url, { waitUntil: 'load' });
-  await page.waitForSelector('#loader', { state: 'detached', timeout: 120000 }).catch(() => errors.push('flaky: globe never appeared'));
+  await page.waitForSelector('#loader', { state: 'detached', timeout: 120000 }).catch(async () => {
+    const at = await page.evaluate(() => `${document.getElementById('loader-text')?.textContent} ${document.getElementById('loader-fill')?.style.width}`);
+    errors.push(`flaky: globe never appeared (loader stuck at: ${at})`);
+  });
   await page.click('[data-layer="borders"]');
   await page.click('[data-layer="rivers"]');
-  const ok = await page.waitForFunction(() => document.querySelectorAll('.bd-lbl:not([hidden])').length > 0, null, { timeout: 90000 }).then(() => true, () => false);
+  const ok = await page.waitForFunction(() => (document.querySelector('.bd-canvas')?.placed || []).length > 0, null, { timeout: 90000 }).then(() => true, () => false);
   await page.waitForTimeout(4000);
   console.log('flaky network: borders shown:', ok, '| dropped downloads:', [...fails.values()].reduce((a, b) => a + b, 0), '| legend:', await legend(page));
   console.log('  banner:', (await banner(page)) || '(none)');
@@ -50,7 +53,7 @@ const banner = (page) => page.evaluate(() => (document.getElementById('banner').
   console.log('offline: after failing:', await legend(page));
   blocked = false;
   await page.click('.lg-load.failed .link-btn');
-  const ok = await page.waitForFunction(() => document.querySelectorAll('.bd-lbl:not([hidden])').length > 0, null, { timeout: 60000 }).then(() => true, () => false);
+  const ok = await page.waitForFunction(() => (document.querySelector('.bd-canvas')?.placed || []).length > 0, null, { timeout: 60000 }).then(() => true, () => false);
   console.log('offline: after "Try again":', ok ? 'borders shown' : 'NOT shown', '|', await legend(page));
   if (!ok) errors.push('offline: Try again did not load borders');
   await ctx.close();

@@ -11,11 +11,14 @@ const browser = await chromium.launch({ executablePath: exe, headless: true, arg
 const errors = [];
 const shot = (page, name) => page.screenshot({ path: `screenshots/borders-${name}.png` });
 const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.innerText.replace(/\s+/g, ' ').trim() || '', sel);
-const labels = (page) => page.evaluate(() => {
-  const vis = [...document.querySelectorAll('.bd-lbl:not([hidden])')];
-  const by = (c) => vis.filter((e) => e.classList.contains(c)).map((e) => e.textContent.trim());
-  return { total: vis.length, countries: by('bd-country').slice(0, 8), caps: by('bd-cap0').slice(0, 8), states: by('bd-state').slice(0, 8), stateCaps: by('bd-cap1').slice(0, 8) };
-});
+// labels are painted on one canvas; the layer lists what it painted (type, text, screen position) for tests
+const placed = (page) => page.evaluate(() => document.querySelector('.bd-canvas')?.placed || []);
+const labels = async (page) => {
+  const p = await placed(page);
+  const by = (t) => p.filter((l) => l.type === t).map((l) => l.text);
+  return { total: p.length, countries: by('country').slice(0, 8), caps: by('cap0').slice(0, 8), states: by('state').slice(0, 8), stateCaps: by('cap1').slice(0, 8) };
+};
+const waitLabels = (page, t = 60000) => page.waitForFunction(() => (document.querySelector('.bd-canvas')?.placed || []).length > 0, null, { timeout: t });
 
 // ---------------------------------------------------------------- desktop
 {
@@ -27,7 +30,8 @@ const labels = (page) => page.evaluate(() => {
   await page.waitForSelector('#loader', { state: 'detached', timeout: 60000 });
   await page.waitForTimeout(1500);
   await page.click('[data-layer="borders"]');
-  await page.waitForTimeout(700);
+  await waitLabels(page).catch(() => errors.push('no labels after turning borders on'));
+  await page.waitForTimeout(300);
   await shot(page, '1-reveal');                       // mid draw-on animation
   await page.waitForTimeout(3500);
   console.log('layer on:', await page.getAttribute('[data-layer="borders"]', 'aria-pressed'), '| legend:', await text(page, '#legend'));
@@ -50,45 +54,65 @@ const labels = (page) => page.evaluate(() => {
   await page.waitForSelector('#search-results li.sr-border', { timeout: 10000 }).catch(() => errors.push('no country in search results'));
   console.log('search:', await text(page, '#search-results li.sr-border'));
   await page.click('#search-results li.sr-border');
-  await page.waitForSelector('#pane-country:not([hidden]) .ct-states', { timeout: 15000 }).catch(() => errors.push('country card / states did not load'));
+  await page.waitForSelector('#pane-country:not([hidden]) .ct-states', { timeout: 30000 }).catch(() => errors.push('country card / states did not load'));
   await page.waitForTimeout(4000);
-  console.log('card:', (await text(page, '#pane-country')).slice(0, 900));
+  console.log('card:', (await text(page, '#pane-country')).slice(0, 400));
   console.log('labels (India):', JSON.stringify(await labels(page)));
   await shot(page, '4-india');
 
   // switch the view on disputed borders
   await page.click('.bd-view-btn');
-  await page.waitForTimeout(3500);
+  await page.waitForTimeout(3000);
   console.log('after switch:', await text(page, '.bd-view-row'), '| area:', await text(page, '.ct-stats'));
   await shot(page, '5-international');
   await page.click('.bd-view-btn');
   await page.waitForTimeout(800);
 
-  // a state from the card list
-  const tel = await page.$('.ct-states li button:has-text("Telangana")');
-  if (tel) { await tel.click(); await page.waitForTimeout(3500); console.log('labels (Telangana):', JSON.stringify(await labels(page))); await shot(page, '6-telangana'); }
-  else errors.push('Telangana not in the states list');
-
-  // capital star -> forecast
-  const star = await page.evaluate(() => {
-    for (const e of document.querySelectorAll('.bd-cap0:not([hidden]), .bd-cap1:not([hidden])')) {
-      const r = e.querySelector('i').getBoundingClientRect();
-      if (r.left > 20 && r.right < innerWidth - 420 && r.top > 80 && r.bottom < innerHeight - 220) return { name: e.textContent.trim(), x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
-    return null;
-  });
-  if (star) {
-    const name = star.name;
-    await page.mouse.click(star.x, star.y);
-    await page.waitForTimeout(2500);
-    console.log('clicked capital', name, '-> place panel:', (await text(page, '#pane-place')).slice(0, 120), '| country tab visible:', await page.isVisible('#tab-country'));
+  // click inside India on Telangana's label position -> state card
+  const tel = (await placed(page)).find((l) => l.type === 'state' && l.text === 'Telangana');
+  if (tel) {
+    await page.mouse.move(tel.x, tel.y + 12);
+    await page.waitForTimeout(300);
+    console.log('hover in India:', await text(page, '#readout .ro-country'));
+    await page.mouse.click(tel.x, tel.y + 12);
+  } else {
+    console.log('(Telangana label not on screen; picking it from the list)');
+    await page.click('.ct-states li button:has-text("Telangana")');
   }
+  await page.waitForSelector('#pane-state:not([hidden]) .ct-stats', { timeout: 15000 }).catch(() => errors.push('state card did not open'));
+  await page.waitForTimeout(4000);
+  console.log('state card:', (await text(page, '#pane-state')).slice(0, 600));
+  console.log('labels (Telangana):', JSON.stringify(await labels(page)));
+  await shot(page, '6-telangana');
+
+  // a neighbour from the state card
+  const nb = await page.$('.st-nb button');
+  if (nb) {
+    await nb.click();
+    await page.waitForTimeout(3500);
+    console.log('neighbour:', await text(page, '#pane-state .place-title'));
+    await shot(page, '6b-neighbour');
+  } else errors.push('no neighbours in the state card');
+
+  // back to the country card
+  await page.click('.st-back');
+  await page.waitForTimeout(800);
+  console.log('back to:', await text(page, '#pane-country .place-title'), '| state tab hidden:', await page.isHidden('#tab-state'));
+
+  // capital star / dot (painted on the canvas) -> forecast
+  const cap = (await placed(page)).find((l) => (l.type === 'cap0' || l.type === 'cap1') && l.x > 40 && l.x < 1000 && l.y > 90 && l.y < 680);
+  if (cap) {
+    await page.mouse.click(cap.x, cap.y);
+    await page.waitForTimeout(2500);
+    console.log('clicked capital', cap.text, '-> place panel:', (await text(page, '#pane-place')).slice(0, 80), '| country tab visible:', await page.isVisible('#tab-country'));
+  } else errors.push('no capital on screen to click');
+
   // long straight borders (US-Canada along the 49th parallel) must follow the globe
   await page.fill('#search-input', 'Canada');
   await page.waitForSelector('#search-results li.sr-border:has-text("Canada")', { timeout: 10000 }).catch(() => errors.push('no Canada in search'));
   await page.click('#search-results li.sr-border:has-text("Canada")');
   await page.waitForTimeout(4000);
-  console.log('canada card:', (await text(page, '#pane-country .ct-head')), '| input:', await page.inputValue('#search-input'));
+  console.log('canada card:', await text(page, '#pane-country .ct-head'));
   await shot(page, '8-canada');
   console.log('fps:', await text(page, '#fps'));
   await ctx.close();
@@ -102,12 +126,13 @@ const labels = (page) => page.evaluate(() => {
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForSelector('#loader', { state: 'detached', timeout: 60000 });
   await page.tap('[data-layer="borders"]');
-  await page.fill('#search-input', 'Brazil');
-  await page.waitForSelector('#search-results li.sr-border', { timeout: 10000 }).catch(() => errors.push('phone: no country in search'));
+  await page.fill('#search-input', 'Maharashtra');
+  await page.waitForSelector('#search-results li.sr-border', { timeout: 20000 }).catch(() => errors.push('phone: no state in search'));
   await page.tap('#search-results li.sr-border');
-  await page.waitForSelector('#pane-country:not([hidden]) .ct-head', { timeout: 15000 }).catch(() => errors.push('phone: card did not open'));
+  await page.waitForSelector('#pane-state:not([hidden]) .ct-stats', { timeout: 20000 }).catch(() => errors.push('phone: state card did not open'));
   await page.waitForTimeout(4000);
-  console.log('phone hScroll:', await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), '| layer bar scrollable:', await page.evaluate(() => { const n = document.querySelector('.layers'); return n.scrollWidth > n.clientWidth; }));
+  console.log('phone state card:', (await text(page, '#pane-state')).slice(0, 160));
+  console.log('phone hScroll:', await page.evaluate(() => document.documentElement.scrollWidth > innerWidth));
   await shot(page, '7-phone');
   await ctx.close();
 }

@@ -1,6 +1,6 @@
 // Tropical cyclones (GDACS): 3D tracks (observed solid, forecast dashed), HTML markers, storm list.
 import * as THREE from 'three';
-import { CYCLONE_COLORS, CYCLONE_NAMES, latLonToVec3, el, fmtSpeedKmh, DEG } from './util.js';
+import { CYCLONE_COLORS, CYCLONE_NAMES, latLonToVec3, el, fmtSpeedKmh, DEG, fetchRetry } from './util.js';
 
 const BASE = import.meta.env.BASE_URL + 'data/';
 const R = 1.004;
@@ -66,10 +66,10 @@ export class Cyclones {
 
   async load() {
     try {
-      const r = await fetch(BASE + 'cyclones.geojson', { cache: 'no-cache' });
-      if (!r.ok) throw new Error(`The cyclone file is missing (HTTP ${r.status}).`);
-      let gj;
-      try { gj = await r.json(); } catch { throw new Error('The cyclone file is missing or damaged.'); }
+      let gj; // (retries dropped / stalled downloads, like every other data file)
+      try { gj = await fetchRetry(BASE + 'cyclones.geojson', { cache: 'no-cache' }); } catch (e) {
+        throw new Error(e instanceof SyntaxError ? 'The cyclone file is missing or damaged.' : e.message.startsWith('HTTP') ? `The cyclone file is missing (${e.message}).` : `The cyclone file didn’t download (${e.message}).`);
+      }
       this.storms = gj.features.map((f) => ({ ...f.properties, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }));
       this.status = 'ok';
       this._build();
