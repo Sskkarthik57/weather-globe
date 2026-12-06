@@ -190,20 +190,75 @@ function ollamaError(t, status) {
   return `Ollama: ${msg || `HTTP ${status}`}`;
 }
 
-/** Instructions shown when the chat can't reach Ollama. */
-export function ollamaHelp() {
+const isLocalPage = () => /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(location.origin);
+
+/**
+ * Why Ollama can't be reached from this page (after detectOllama() found nothing):
+ *   'browser' — the browser blocks this site from apps on this computer (Chrome's "Local network access"
+ *               permission is set to Block),
+ *   'ask'     — the browser is still waiting for the person to answer its permission prompt,
+ *   'origin'  — Ollama is running but doesn't allow this site (OLLAMA_ORIGINS),
+ *   'off'     — nothing answers: Ollama isn't installed or isn't running.
+ */
+export async function diagnoseOllama() {
+  const local = isLocalPage();
+  // 1) the browser's permission for a published site to reach this computer (Chrome 142+; the name changed
+  //    over versions, and other browsers don't know it at all)
+  let perm = null;
+  if (!local && navigator.permissions?.query) {
+    for (const name of ['loopback-network', 'local-network-access', 'local-network']) {
+      try { perm = (await navigator.permissions.query({ name })).state; break; } catch { /* not a known name here */ }
+    }
+  }
+  if (perm === 'denied') return 'browser';
+  // 2) does anything answer on Ollama's port? A "no-cors" request gets an (unreadable) reply even when Ollama
+  //    refuses this site, so a reply here means: running, but this site isn't allowed
+  const custom = store.get('ollamaUrl', null);
+  for (const base of custom ? [custom] : OLLAMA_URLS) {
+    try {
+      await fetch(`${base}/api/version`, { mode: 'no-cors', signal: AbortSignal.timeout(3000) });
+      return 'origin';
+    } catch { /* nothing there, or the browser stopped the request */ }
+  }
+  return perm === 'prompt' ? 'ask' : 'off';
+}
+
+/** What to show for each reason from diagnoseOllama(): a heading and numbered steps. */
+export function ollamaHelp(reason = 'off') {
   const origin = location.origin;
-  const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(origin);
-  return {
-    local,
-    origin,
-    steps: [
-      'Install Ollama from ollama.com and start it.',
-      `In a terminal run: ollama pull ${OLLAMA_SUGGESTED}`,
-      ...(local ? [] : [`Allow this site to use it. In PowerShell: setx OLLAMA_ORIGINS "${origin}" then quit Ollama from the tray and start it again.`]),
-      `Click "Try again".${local ? '' : ' If the browser asks to let this site access apps or devices on your computer / local network, choose Allow.'}`,
-    ],
-  };
+  const local = isLocalPage();
+  const allowSite = `Allow this site to use it. In PowerShell: setx OLLAMA_ORIGINS "${origin}" then quit Ollama from the tray (right-click its icon, Quit) and start it again from the Start menu.`;
+  const help = {
+    browser: {
+      title: 'Your browser is blocking this site from Ollama',
+      steps: [
+        'Click the icon just left of the web address (a lock or sliders icon), then Site settings.',
+        'Find “Local network access” (it may be called “Apps on device” or “Local network”) and set it to Allow.',
+        'Come back to this tab and click "Try again".',
+      ],
+    },
+    ask: {
+      title: 'Your browser is asking for permission',
+      steps: [
+        'Look for a box under the address bar asking to let this site access apps or devices on your computer or local network.',
+        'Choose Allow, then click "Try again".',
+      ],
+    },
+    origin: {
+      title: 'Ollama is running, but doesn’t allow this site yet',
+      steps: [allowSite, 'Click "Try again".'],
+    },
+    off: {
+      title: 'Ollama isn’t running on this computer',
+      steps: [
+        'Install Ollama from ollama.com, or start it from the Start menu if it’s installed (its icon appears in the tray).',
+        `If you haven’t yet, in a terminal run: ollama pull ${OLLAMA_SUGGESTED}`,
+        ...(local ? [] : [allowSite]),
+        `Click "Try again".${local ? '' : ' If the browser asks to let this site access apps or devices on your computer, choose Allow.'}`,
+      ],
+    },
+  }[reason] || null;
+  return { local, origin, reason, ...help };
 }
 
 // ------------------------------------------------------------------ WebLLM (in the browser)

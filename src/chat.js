@@ -4,7 +4,7 @@
 import './chat.css';
 import { el, store, units } from './util.js';
 import {
-  detectOllama, OllamaBackend, webgpuInfo, webModelCached, WebLLMBackend, WEB_MODEL, ollamaHelp, visibleText, OLLAMA_SUGGESTED,
+  detectOllama, diagnoseOllama, OllamaBackend, webgpuInfo, webModelCached, WebLLMBackend, WEB_MODEL, ollamaHelp, visibleText, OLLAMA_SUGGESTED,
 } from './llm.js';
 import { TOOL_DEFS, describeCall, makeTools, ChatMarkers } from './chattools.js';
 
@@ -192,9 +192,10 @@ export function initChat(api) {
       if (o?.model) { status.remove(); useBackend(new OllamaBackend(o)); return; }
       const gpu = await webgpuInfo();
       const cached = gpu ? await webModelCached(gpu.f16) : false;
+      if (gpu && cached && store.get('chatBackend', null) === 'webllm') { status.remove(); startWeb(gpu); return; } // chosen before and already downloaded
+      const reason = o ? null : await diagnoseOllama(); // which of the usual blockers it is
       status.remove();
-      if (gpu && cached && store.get('chatBackend', null) === 'webllm') { startWeb(gpu); return; } // chosen before and already downloaded
-      setup(o, gpu, cached);
+      setup(o, gpu, cached, reason);
     } finally { connecting = false; }
   }
 
@@ -208,12 +209,12 @@ export function initChat(api) {
     if (!panel.hidden) input.focus();
   }
 
-  function setup(ollama, gpu, cached) {
+  function setup(ollama, gpu, cached, reason) {
     modelLine.textContent = 'not connected';
-    const help = ollamaHelp();
+    const help = ollamaHelp(reason || 'off');
     const retry = el('button', { class: 'chip-btn accent', type: 'button', text: 'Try again', onclick: () => connect() });
-    const ollamaBox = el('div', { class: 'cs-opt' },
-      el('div', { class: 'cs-head' }, el('b', { text: ollama ? 'Ollama is running, but no models are installed' : 'Use Ollama on this computer' }),
+    const ollamaBox = el('div', { class: 'cs-opt', 'data-reason': ollama ? 'no-model' : help.reason },
+      el('div', { class: 'cs-head' }, el('b', { text: ollama ? 'Ollama is running, but no models are installed' : help.title }),
         el('span', { class: 'cs-tag', text: 'faster · smarter' })),
       ollama
         ? el('p', {}, 'In a terminal run ', el('code', { text: `ollama pull ${OLLAMA_SUGGESTED}` }), ', then try again.')

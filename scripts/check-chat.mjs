@@ -16,6 +16,9 @@ const text = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s
 
 async function open(viewport, name) {
   const ctx = await browser.newContext({ viewport });
+  // a published site may reach Ollama on this computer only with Chrome's "local network access" permission
+  // (a person answers Chrome's prompt; the test grants it)
+  await ctx.grantPermissions(['local-network-access']).catch((e) => console.log('(could not grant local network access:', e.message.split('\n')[0], ')'));
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name} console: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`${name} pageerror: ${e.message}`));
