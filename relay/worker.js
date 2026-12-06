@@ -5,7 +5,8 @@
 //
 // Where the data comes from: OpenSky refuses requests from Cloudflare's servers, so a GitHub Actions job
 // (.github/workflows/flights.yml running relay/snapshot.mjs) downloads every airborne aircraft from OpenSky
-// every ~5 minutes and uploads it here. This worker only stores and serves it:
+// and uploads it here. This worker's 5-minute timer starts that job (GitHub's own timer is unreliable);
+// otherwise the worker only stores and serves the data:
 //  - POST /upload?key=snapshot|trails   (from the GitHub job; needs the UPLOAD_SECRET password)
 //  - GET  /flights   -> the latest world snapshot (one shared copy for every visitor)
 //  - GET  /trails    -> each plane's last ~10 positions (downloaded when someone clicks a plane)
@@ -118,7 +119,36 @@ async function serve(req, env, key, maxAge) {
   return new Response(value, { headers: h });
 }
 
+/**
+ * GitHub's own scheduler often runs the 5-minute job late or skips it, so this worker's timer (punctual)
+ * asks GitHub to run it whenever the snapshot is getting old. Needs GITHUB_TOKEN, a token that can start
+ * this repository's workflows (ideally fine-grained: this repository only, "Actions: read and write").
+ */
+async function kickGitHub(env) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return;
+  const { value, metadata } = await env.FLIGHTS.getWithMetadata('snapshot', { type: 'stream' });
+  value?.cancel();
+  if (metadata?.time && Date.now() / 1000 - metadata.time < 200) return; // fresh enough (GitHub's timer did it)
+  const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/flights.yml/dispatches`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.GITHUB_TOKEN.replace(/[﻿\s]/g, '')}`, Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'atmos-flights-relay', 'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ ref: 'main' }),
+  });
+  if (!r.ok) {
+    const msg = `couldn’t start the GitHub job: HTTP ${r.status}${r.status === 401 ? ' (token expired or wrong: make a new one, README section 6)' : ''}`;
+    console.log(msg);
+    await env.FLIGHTS.put('error', JSON.stringify({ at: Math.round(Date.now() / 1000), error: msg }), { expirationTtl: 6 * 3600 });
+  }
+}
+
 export default {
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(kickGitHub(env));
+  },
+
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(req, env, { 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Max-Age': '86400' }) });
@@ -135,6 +165,7 @@ export default {
       let metadata = {};
       try { metadata = JSON.parse(req.headers.get('X-Meta') || '{}'); } catch { /* keep empty */ }
       await env.FLIGHTS.put(key, req.body, { metadata });
+      if (key === 'snapshot' && (await env.FLIGHTS.get('error'))) await env.FLIGHTS.delete('error'); // fixed now
       return json(req, env, 200, { ok: true, key });
     }
     if (req.method !== 'GET') return new Response('Method not allowed', { status: 405 });

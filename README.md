@@ -191,12 +191,21 @@ Answers on a laptop CPU take roughly 30–90 seconds. Opening the chat starts a 
 
 **How it works:** the free flight-tracking services (OpenSky, adsb.lol and others) don't let web pages on other sites read their data directly; the browser blocks it. OpenSky also refuses requests from Cloudflare's servers. So the data takes two steps:
 
-1. **A GitHub robot** (`.github/workflows/flights.yml` running `relay/snapshot.mjs`) downloads every plane in the air from OpenSky every ~5 minutes, using your free OpenSky account. GitHub often starts it a few minutes late, so updates actually arrive every 5–15 minutes. It also keeps each plane's last ~10 positions, which become the trail you see when you click a plane.
-2. **A tiny free program on Cloudflare** (`relay/worker.js`, address `https://atmos-flights.atmos-globe.workers.dev`) stores the latest copy and hands it to every visitor.
+1. **A GitHub robot** (`.github/workflows/flights.yml` running `relay/snapshot.mjs`) downloads every plane in the air from OpenSky, using your free OpenSky account. It also keeps each plane's last ~10 positions, which become the trail you see when you click a plane.
+2. **A tiny free program on Cloudflare** (`relay/worker.js`, address `https://atmos-flights.atmos-globe.workers.dev`) stores the latest copy and hands it to every visitor. Its own timer starts the GitHub robot every 5 minutes. GitHub's built-in timer is unreliable for this (it often runs late or skips), so that one is only a backup every 15 minutes.
 
 Visitors need no account or key, and OpenSky gets one request per update however many people are watching.
 
-**Already set up.** Secrets: the GitHub repository holds `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` and `FLIGHTS_UPLOAD_SECRET`. Cloudflare holds `UPLOAD_SECRET`, which is the same random password, so only the robot can upload.
+**Already set up.** Secrets:
+
+- The GitHub repository holds `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` and `FLIGHTS_UPLOAD_SECRET`.
+- Cloudflare holds `UPLOAD_SECRET` (the same random password, so only the robot can upload) and `GITHUB_TOKEN`, which the timer uses to start the robot.
+- For now `GITHUB_TOKEN` is this PC's GitHub CLI login. It works for all your repositories and stops working if you sign the GitHub tool out (`gh auth logout`).
+
+**Safer, or when the token stops working** (`/status` then says "couldn't start the GitHub job"; meanwhile updates only come from GitHub's slower backup timer):
+
+1. Make a limited token at https://github.com/settings/personal-access-tokens/new: **Only select repositories → weather-globe**, then **Repository permissions → Actions: Read and write**.
+2. In the `relay` folder run `npx.cmd wrangler@4 secret put GITHUB_TOKEN` and paste the token when asked.
 
 **On your PC (`npm.cmd run dev`):** the dev server has its own stand-in (in `vite.config.js`) that asks OpenSky at most every 5 minutes, so the live relay isn't touched.
 
@@ -235,13 +244,14 @@ Visitors need no account or key, and OpenSky gets one request per update however
    gh secret set OPENSKY_CLIENT_ID
    gh secret set OPENSKY_CLIENT_SECRET
    ```
-7. Publish the site (section 4), then run **Actions → Air traffic snapshot → Run workflow** once.
+7. Make a GitHub token for the relay's timer (see "Safer, or when the token stops working" above) and save it with `npx.cmd wrangler@4 secret put GITHUB_TOKEN`. Change `GITHUB_REPO` in `relay\wrangler.toml` if your repository has another name.
+8. Publish the site (section 4), then run **Actions → Air traffic snapshot → Run workflow** once.
 
 </details>
 
 **Good to know:**
 
-- It's all free: GitHub Actions is unlimited for public repositories, and Cloudflare's free plan allows 1,000 storage writes a day (this uses at most ~576) and 100,000 visitor requests a day. The OpenSky account allows 1,000 world downloads a day (this uses at most 288).
+- It's all free: GitHub Actions is unlimited for public repositories, and Cloudflare's free plan allows 1,000 storage writes a day (this uses at most ~576) and 100,000 visitor requests a day. The OpenSky account allows 1,000 world downloads a day (this uses about 288). A robot run takes about 10 seconds.
 - GitHub pauses scheduled robots on repositories with no activity for 60 days (see section 4). If planes stop updating, re-enable **Air traffic snapshot** in the Actions tab.
 - Coverage depends on volunteer receivers. Europe and North America are dense; India, Africa and the oceans have gaps.
 - Between updates, each plane is moved along its heading at its last speed, so positions are estimates (the card says how old the last report is).

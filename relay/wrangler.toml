@@ -1,17 +1,21 @@
 # Cloudflare Worker that serves live air traffic to Atmos Globe. Setup steps: README section 6.
 # (The data is uploaded by a GitHub Actions job, .github/workflows/flights.yml, because OpenSky refuses
-# requests from Cloudflare's servers. Secret: UPLOAD_SECRET, the same password as the GitHub secret
-# FLIGHTS_UPLOAD_SECRET.)
+# requests from Cloudflare's servers.) Secrets: UPLOAD_SECRET (the same password as the GitHub secret
+# FLIGHTS_UPLOAD_SECRET) and GITHUB_TOKEN (can start this repo's workflows; ideally a fine-grained token
+# limited to this repo with "Actions: read and write").
 name = "atmos-flights"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 
+# Every 5 minutes: start the GitHub job if the snapshot is getting old.
 [triggers]
-crons = []
+crons = ["*/5 * * * *"]
 
 [vars]
 # Web pages allowed to read the relay (localhost is always allowed, for development).
 ALLOWED_ORIGINS = "https://sskkarthik57.github.io"
+# The repository whose "Air traffic snapshot" workflow the timer starts.
+GITHUB_REPO = "Sskkarthik57/weather-globe"
 
 # Storage for the latest world snapshot and trails.
 [[kv_namespaces]]

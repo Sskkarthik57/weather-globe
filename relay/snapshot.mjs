@@ -42,6 +42,11 @@ async function headers() {
 
 async function main() {
   const t0 = Date.now();
+  // two timers can start this job (GitHub's and the relay's): skip when the snapshot is already fresh
+  try {
+    const s = await (await fetch(`${RELAY_URL}/status`, { signal: AbortSignal.timeout(15000) })).json();
+    if (Number.isFinite(s.ageSeconds) && s.ageSeconds < 150) { console.log(`snapshot is only ${s.ageSeconds} s old: nothing to do`); return; }
+  } catch { /* relay status unknown: go ahead */ }
   const { h, note } = await headers();
   let r;
   for (let attempt = 0; attempt < 3; attempt++) {

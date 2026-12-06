@@ -299,18 +299,40 @@ export class Flights {
     return out;
   }
 
-  /** Aircraft nearest the screen point (x, y) within tol CSS pixels, or -1. */
-  pick(x, y, tol, camera, w, h) {
-    if (!this.visible || this.status !== 'ok') return -1;
-    let best = -1, bestD = tol * tol;
-    const v = this._v, ll = this._ll, cam = camera.position;
+  /** Every plane's 3D position now (NaN = stale), recomputed at most once a second: planes cross well under
+   *  a pixel a second, and hover picking runs on every mouse move. */
+  _positions() {
+    const el = this.elapsed();
+    if (this._pos && this._posN === this.n && this._posTime === this.time && Math.abs(el - this._posEl) < 1) return this._pos;
+    const pos = this._pos?.length === this.n * 3 ? this._pos : new Float32Array(this.n * 3);
+    const ll = this._ll, v = this._v;
     for (let i = 0; i < this.n; i++) {
       this.where(i, ll);
-      if (ll.stale) continue;
+      if (ll.stale) { pos[i * 3] = NaN; continue; }
       latLonToVec3(ll.lat, ll.lon, R0 + ll.alt * ALT_K, v);
-      if (v.x * cam.x + v.y * cam.y + v.z * cam.z < 1.02) continue; // far side of the globe
-      v.project(camera);
-      const dx = (v.x * 0.5 + 0.5) * w - x, dy = (-v.y * 0.5 + 0.5) * h - y;
+      pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
+    }
+    this._pos = pos; this._posN = this.n; this._posTime = this.time; this._posEl = el;
+    return pos;
+  }
+
+  /** Aircraft nearest the screen point (x, y) within tol CSS pixels, or -1. */
+  pick(x, y, tol, camera, w, h) {
+    if (!this.visible || this.status !== 'ok' || !this.n) return -1;
+    const pos = this._positions();
+    this._vp ??= new THREE.Matrix4();
+    const m = this._vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+    // the pointer in clip space, and the tolerance as a fraction of the screen
+    const nx = (x / w) * 2 - 1, ny = 1 - (y / h) * 2, tx = (2 * tol) / w, ty = (2 * tol) / h;
+    let best = -1, bestD = 1;
+    for (let i = 0, j = 0; i < this.n; i++, j += 3) {
+      const px = pos[j], py = pos[j + 1], pz = pos[j + 2];
+      if (!(px * cx + py * cy + pz * cz >= 1.02)) continue; // far side of the globe (or stale: NaN)
+      const cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+      const dx = ((m[0] * px + m[4] * py + m[8] * pz + m[12]) / cw - nx) / tx;
+      if (dx > 1 || dx < -1) continue;
+      const dy = ((m[1] * px + m[5] * py + m[9] * pz + m[13]) / cw - ny) / ty;
       const d2 = dx * dx + dy * dy;
       if (d2 < bestD) { bestD = d2; best = i; }
     }

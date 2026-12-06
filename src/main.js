@@ -829,6 +829,12 @@ if (import.meta.env.DEV) { // hooks for scripts/check-flights.mjs
       }
       return best;
     },
+    /** ms per hover pick over all planes (average of n) */
+    pickMs(n = 40) {
+      const t0 = performance.now();
+      for (let k = 0; k < n; k++) flights.pick(innerWidth / 2 + k, innerHeight / 2, 9, camera, innerWidth, innerHeight);
+      return (performance.now() - t0) / n;
+    },
     followState: () => {
       const p = flights.sel >= 0 ? flights.where(flights.sel, {}) : null;
       return { following, sel: flights.sel, camLat: controls.lat, camLon: controls.lon, planeLat: p?.lat, planeLon: p?.lon, dist: controls.dist };

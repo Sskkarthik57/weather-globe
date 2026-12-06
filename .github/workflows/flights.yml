@@ -1,13 +1,14 @@
-# Live air traffic: every ~5 minutes, download every airborne aircraft from the OpenSky Network and hand it
-# to the Cloudflare relay that serves it to the globe (see relay/snapshot.mjs and README section 6).
-# GitHub often starts scheduled jobs a few minutes late, so updates arrive every ~5-15 minutes.
-# Free: GitHub Actions minutes are unlimited for public repositories.
+# Live air traffic: download every airborne aircraft from the OpenSky Network and hand it to the Cloudflare
+# relay that serves it to the globe (see relay/snapshot.mjs and README section 6).
+# Started every 5 minutes by the relay's own timer (workflow_dispatch), because GitHub's scheduler often
+# runs late or skips; the schedule below is only a backup. A run finds nothing to do when the snapshot is
+# already fresh. Free: GitHub Actions minutes are unlimited for public repositories.
 name: Air traffic snapshot
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch: {}
+  schedule:
+    - cron: '7-59/15 * * * *'
 
 permissions:
   contents: read
