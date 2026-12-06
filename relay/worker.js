@@ -124,7 +124,8 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(req, env, { 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Max-Age': '86400' }) });
 
     if (url.pathname === '/upload' && req.method === 'POST') {
-      if (!(await sameSecret(req.headers.get('Authorization')?.replace(/^Bearer /, ''), env.UPLOAD_SECRET))) return json(req, env, 401, { error: 'wrong password' });
+      const secret = (env.UPLOAD_SECRET || '').replace(/[﻿\s]/g, ''); // (Windows can add an invisible mark)
+      if (!(await sameSecret(req.headers.get('Authorization')?.replace(/^Bearer /, ''), secret))) return json(req, env, 401, { error: 'wrong password' });
       const key = url.searchParams.get('key');
       if (key === 'error') { // the GitHub job reporting a problem (small JSON)
         await env.FLIGHTS.put('error', (await req.text()).slice(0, 2000), { expirationTtl: 6 * 3600 });

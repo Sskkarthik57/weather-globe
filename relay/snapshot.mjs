@@ -7,7 +7,10 @@
 // (a free OpenSky API client: 4,000 credits a day instead of 400; one world download costs 4).
 import { compact, mergeTrails } from './worker.js';
 
-const { RELAY_URL, UPLOAD_SECRET, OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET } = process.env;
+// (secrets pasted on Windows can carry an invisible byte-order mark or line break: strip them)
+const clean = (s) => (s || '').replace(/[﻿\s]/g, '');
+const RELAY_URL = clean(process.env.RELAY_URL), UPLOAD_SECRET = clean(process.env.UPLOAD_SECRET);
+const OPENSKY_CLIENT_ID = clean(process.env.OPENSKY_CLIENT_ID), OPENSKY_CLIENT_SECRET = clean(process.env.OPENSKY_CLIENT_SECRET);
 const TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
 if (!RELAY_URL || !UPLOAD_SECRET) throw new Error('RELAY_URL and UPLOAD_SECRET must be set');
 
