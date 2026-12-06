@@ -12,6 +12,8 @@ import { Rivers, RIVER_COLORS } from './rivers.js';
 import { RiverPanel } from './riverpanel.js';
 import { Borders, BORDER_COLORS, VIEWS as BORDER_VIEWS } from './borders.js';
 import { CountryPanel, StatePanel } from './countrypanel.js';
+import { Flights, altitudeLegend } from './flights.js';
+import { FlightPanel } from './flightpanel.js';
 import { initSearch } from './search.js';
 import {
   TEMP_RAMP, WIND_RAMP, CYCLONE_COLORS, CYCLONE_NAMES, AQI_CATS, aqiCategory, rampCss, units, store, fmtTemp, fmtSpeedKmh, compass,
@@ -91,6 +93,9 @@ const borders = new Borders($('markers'), {
 borders.setView(Math.max(0, BORDER_VIEWS.findIndex((v) => v.key === store.get('borderView', 'ind'))));
 scene.add(borders.group);
 
+const flights = new Flights($('markers'), { onUpdate: () => onFlights() });
+scene.add(flights.group);
+
 const bufSize = new THREE.Vector2();
 function applyResolution() {
   pixelRatio = Math.min(window.devicePixelRatio || 1, tier.dprCap) * tier.renderScale;
@@ -102,6 +107,7 @@ function applyResolution() {
   renderer.getDrawingBufferSize(bufSize);
   rivers.setResolution(bufSize.x, bufSize.y, pixelRatio);
   borders.setResolution(bufSize.x, bufSize.y, pixelRatio);
+  flights.setResolution(bufSize.x, bufSize.y, pixelRatio);
   borders.labelsDirty = true;
   invalidate();
 }
@@ -200,7 +206,7 @@ function applyTier(name) {
 if (settings.quality !== 'auto') quality.setManual(settings.quality);
 
 // ------------------------------------------------------------------ app state
-const layers = { temp: true, aq: false, wind: !!wind, cyclones: false, rivers: false, borders: false };
+const layers = { temp: true, aq: false, wind: !!wind, cyclones: false, rivers: false, borders: false, flights: false };
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let meta = null;
 let runBase = null;               // Date that slider hour 0 refers to (the GFS run)
@@ -255,6 +261,13 @@ const statePanel = new StatePanel($('pane-state'), {
   fly: (lat, lon, dist) => { controls.flyTo(lat, lon, dist); invalidate(); },
   forecast: (k) => openPlace({ lat: k.lat, lon: k.lon, name: k.name, sub: borders.states[stateSel]?.name }, 1.8, { keepCountry: true }),
   weather: (lat, lon) => capitalWeather(lat, lon),
+});
+
+let following = false;            // follow mode: the camera stays on the selected plane
+const flightPanel = new FlightPanel($('pane-flight'), {
+  follow: (on) => setFollow(on),
+  fly: (lat, lon) => { setFollow(false); controls.flyTo(lat, lon, Math.max(controls.dist, 1.6)); invalidate(); },
+  onFacts: (f) => { if (flights.sel >= 0) { flights.setRoute(f.route); invalidate(); } },
 });
 
 // ------------------------------------------------------------------ frame / time
@@ -338,6 +351,12 @@ function tick(t) {
   rafId = -1; // "in tick": invalidate() calls made during this frame must not queue a second loop
   const dt = Math.min(100, Math.max(0, t - lastT));
   lastT = t;
+  // follow mode: keep the selected plane in the middle (dragging the globe stops following)
+  let followAnim = false;
+  if (following) {
+    if (controls.dragging || flights.sel < 0 || !layers.flights) setFollow(false);
+    else { const p = flights.where(flights.sel, {}); followAnim = controls.track(p.lat, p.lon, dt); }
+  }
   const camMoved = controls.update(dt);
   if (playing && data.ok) {
     let h = hour + (dt / 1000) * PLAY_RATE;
@@ -350,13 +369,14 @@ function tick(t) {
   const bordersOn = layers.borders && borders.status === 'ok';
   if (bordersOn) borders.step(dt / 1000, controls.dist, camera, innerHeight, !reduceMotion);
   const bordersAnim = bordersOn && !reduceMotion && borders.animating;
-  const otherAnim = windActive || playing || controls.moving || (riversOn && !reduceMotion);
+  const otherAnim = windActive || playing || controls.moving || followAnim || (riversOn && !reduceMotion);
   const continuous = otherAnim || bordersAnim;
   // a selected outline gently pulsing on a still globe: redraw the 3D scene at ~30 fps instead of 60
   const restFrame = bordersAnim && !otherAnim && borders.pulseOnly && !needsRender && !camMoved && t - lastRenderT < 32;
   if (camMoved) {
     cyclones.updateMarkers(camera, innerWidth, innerHeight);
     rivers.updateMarkers(camera, innerWidth, innerHeight);
+    flights.updateMarkers(camera, innerWidth, innerHeight);
     updatePin();
     updateWindOpacity();
     for (const f of cameraHooks) f();
@@ -371,6 +391,7 @@ function tick(t) {
   }
   if ((needsRender || continuous || camMoved) && !restFrame) {
     if (windActive) wind.step(dt / 1000, t / 1000);
+    if (layers.flights && flights.status === 'ok') flights.step(controls.dist);
     renderer.setRenderTarget(null);
     renderer.clear();
     renderer.render(scene, camera);
@@ -462,6 +483,21 @@ function pickCountry(ll) {
 
 function updateReadout(touch = false) {
   const ll = pick(hover.x, hover.y);
+  // a plane under the cursor (flights layer on)
+  const fi = controls.dragging || touch || hover.x < 0 ? -1 : flights.pick(hover.x, hover.y, 9, camera, innerWidth, innerHeight);
+  canvas.classList.toggle('on-flight', fi >= 0);
+  if (fi >= 0) {
+    const f = flights.info(fi);
+    readout.innerHTML = `<div class="ro-river ro-flight"><span class="ro-plane">✈</span>${escapeHtml(f.callsign || f.hex.toUpperCase())}<span class="ro-cap">${escapeHtml(flightAlt(f.alt))} · ${escapeHtml(fmtSpeedKmh(f.speed * 3.6))}</span><span class="ro-hint">${fi === flights.sel ? 'selected' : 'click for details'}</span></div>`;
+    readout.hidden = false;
+    const w = readout.offsetWidth, h = readout.offsetHeight;
+    let x = hover.x + 16, y = hover.y + 16;
+    if (x + w > innerWidth - 8) x = hover.x - w - 16;
+    if (y + h > innerHeight - 8) y = hover.y - h - 16;
+    readout.style.transform = `translate(${x}px, ${y}px)`;
+    if (rivers.setHover(-1) | borders.setHover(-1) | borders.setStateHover(-1)) invalidate();
+    return;
+  }
   const ri = controls.dragging || touch ? -1 : pickRiver(ll, 7);
   if (rivers.setHover(ri)) invalidate();
   canvas.classList.toggle('on-river', ri >= 0);
@@ -493,6 +529,9 @@ function updateReadout(touch = false) {
 }
 
 function handleTap(x, y, type) {
+  // flights layer on: a click on (or near) a plane opens its card
+  const fi = flights.pick(x, y, type === 'mouse' ? 10 : 20, camera, innerWidth, innerHeight);
+  if (fi >= 0) { selectFlight(fi); return; }
   const ll = pick(x, y);
   if (!ll) return;
   if (type === 'touch' || type === 'pen') {
@@ -714,12 +753,95 @@ function selectStorm(s) {
   invalidate();
 }
 
+// ------------------------------------------------------------------ flights
+const flightAlt = (m) => (units.system === 'imperial' ? `${Math.round(m * 3.28084 / 100) * 100} ft` : `${(Math.round(m / 100) / 10).toFixed(1)} km`);
+
+/** Select aircraft i: highlight it, show its card, and draw its trail and route. */
+function selectFlight(i, { fly = true } = {}) {
+  if (!layers.flights) setLayer('flights', true);
+  const info = flights.info(i);
+  if (!info) return;
+  const hex = info.hex;
+  flights.select(i);
+  flightPanel.show(info);
+  openSheet('flight');
+  if (fly) controls.flyTo(info.lat, info.lon, Math.min(controls.dist, 2.0));
+  flights.fetchTrail(hex).then((path) => { if (path && flights.selHex === hex) { flights.setTrail(path); invalidate(); } });
+  flights.updateMarkers(camera, innerWidth, innerHeight);
+  updateReadout();
+  invalidate();
+}
+function clearFlight() {
+  if (flights.sel < 0 && !flights.selHex) return;
+  setFollow(false);
+  flights.select(-1);
+  flightPanel.info = null;
+  invalidate();
+}
+function setFollow(on) {
+  if (on && flights.sel < 0) on = false;
+  following = on;
+  flightPanel.setFollowing(on);
+  if (on) {
+    const p = flights.where(flights.sel, {});
+    controls.flyTo(p.lat, p.lon, Math.min(controls.dist, 1.6));
+  }
+  invalidate();
+}
+/** New snapshot (or an error): refresh the card, legend and lines. */
+function onFlights() {
+  if (flights.selHex) {
+    flightPanel.update(flights.sel >= 0 ? flights.info(flights.sel) : null, flights.sel < 0);
+    if (flights.sel < 0) setFollow(false);
+  }
+  const btn = document.querySelector('[data-layer="flights"]');
+  btn.classList.toggle('busy', flights.status === 'loading');
+  renderLegend();
+  invalidate();
+}
+// planes keep moving between snapshots: redraw about once a second while the layer is on (not 60 times:
+// even zoomed right in, a jet crosses less than a pixel a second), and move the selected plane's
+// numbers and route line along every few seconds
+let flightTicks = 0;
+setInterval(() => {
+  if (!layers.flights || flights.status !== 'ok' || document.hidden) return;
+  invalidate();
+  if (++flightTicks % 5 === 0 && flights.sel >= 0) {
+    flights.refreshLines();
+    flightPanel.update(flights.info(flights.sel));
+  }
+  if (flightTicks % 30 === 0) renderLegend(); // "positions from … min ago"
+}, 1000);
+
+if (import.meta.env.DEV) { // hooks for scripts/check-flights.mjs
+  window.__flightsDebug = {
+    nearestToCentre() {
+      let best = null;
+      const cx = innerWidth / 2, cy = innerHeight / 2;
+      for (let i = 0; i < flights.n; i++) {
+        const p = flights.where(i, {});
+        const v = latLonToVec3(p.lat, p.lon, 1.002, new THREE.Vector3());
+        if (v.dot(camera.position) < 1.05) continue;
+        v.project(camera);
+        const x = (v.x * 0.5 + 0.5) * innerWidth, y = (-v.y * 0.5 + 0.5) * innerHeight;
+        const d = Math.hypot(x - cx, y - cy) - (flights.callsign[i] ? 30 : 0); // prefer planes with a callsign
+        if (!best || d < best.d) best = { d, x, y, callsign: flights.callsign[i], hex: flights.hex[i] };
+      }
+      return best;
+    },
+    followState: () => {
+      const p = flights.sel >= 0 ? flights.where(flights.sel, {}) : null;
+      return { following, sel: flights.sel, camLat: controls.lat, camLon: controls.lon, planeLat: p?.lat, planeLon: p?.lon, dist: controls.dist };
+    },
+  };
+}
+
 // ------------------------------------------------------------------ sheet / tabs
 const sheet = $('sheet');
 function openSheet(tab) {
   sheet.hidden = false;
   controls.autoRotatePaused = true;
-  for (const [t, pane] of [['place', 'pane-place'], ['storms', 'pane-storms'], ['river', 'pane-river'], ['country', 'pane-country'], ['state', 'pane-state']]) {
+  for (const [t, pane] of [['place', 'pane-place'], ['storms', 'pane-storms'], ['river', 'pane-river'], ['country', 'pane-country'], ['state', 'pane-state'], ['flight', 'pane-flight']]) {
     $(`tab-${t}`).setAttribute('aria-selected', String(t === tab));
     $(pane).hidden = t !== tab;
   }
@@ -727,6 +849,7 @@ function openSheet(tab) {
   $('tab-river').hidden = riverSel < 0;
   $('tab-country').hidden = countrySel < 0;
   $('tab-state').hidden = stateSel < 0;
+  $('tab-flight').hidden = !flights.selHex;
   if (tab === 'country' || tab === 'state') refreshCountryWeather();
 }
 function closeSheet() {
@@ -737,9 +860,11 @@ function closeSheet() {
   updatePin();
   clearRiver();
   clearCountry();
+  clearFlight();
   canvas.focus({ preventScroll: true });
 }
 $('sheet-close').addEventListener('click', closeSheet);
+$('tab-flight').addEventListener('click', () => openSheet('flight'));
 $('tab-place').addEventListener('click', () => openSheet('place'));
 $('tab-storms').addEventListener('click', () => openSheet('storms'));
 $('tab-river').addEventListener('click', () => openSheet('river'));
@@ -842,6 +967,17 @@ function setLayer(name, on) {
       borders.setVisible(false);
     }
   }
+  if (name === 'flights') {
+    if (!on) {
+      const showing = !sheet.hidden && !$('pane-flight').hidden;
+      clearFlight();
+      canvas.classList.remove('on-flight');
+      if (showing) { if (selected) openSheet('place'); else if (layers.cyclones) openSheet('storms'); else closeSheet(); }
+    }
+    flights.setVisible(on);
+    if (on) flights.load().catch(() => {}); // progress and errors are shown in the legend (onFlights)
+    document.querySelector('[data-layer="flights"]').classList.toggle('busy', on && flights.status === 'loading');
+  }
   renderLegend();
   updateReadout();
   invalidate();
@@ -914,6 +1050,26 @@ function renderLegend() {
     L.append(el('div', { class: 'lg' }, el('span', { class: 'lg-title', text: 'Cyclones' }),
       el('div', { class: 'lg-cats' }, ...Object.entries(CYCLONE_COLORS).map(([k, c]) =>
         el('span', { class: 'lg-cat', style: `background:${c}`, title: CYCLONE_NAMES[k], text: k.replace('Cat ', 'C') })))));
+  }
+  if (layers.flights) {
+    if (flights.status === 'ok') {
+      const { css, ticks } = altitudeLegend(imperial);
+      const mins = Math.round((Date.now() / 1000 - flights.time) / 60);
+      L.append(el('div', { class: 'lg lg-flights' },
+        el('span', { class: 'lg-title', text: 'Flight altitude' }),
+        el('div', { class: 'lg-bar', style: `background:${css}` }),
+        el('div', { class: 'lg-ticks' }, ...ticks.map((t) => el('span', { text: t }))),
+        el('span', { class: 'lg-note', text: `${mins <= 1 ? 'Live' : `Positions from ${mins} min ago, moved on by speed and heading`} · OpenSky Network · click a plane, or search a flight number` }),
+        flights.error ? el('span', { class: 'lg-note', text: `Couldn’t refresh just now (${flights.error}); trying again shortly.` }) : null));
+    } else if (flights.error === 'not-configured' || !flights.configured) {
+      L.append(el('div', { class: 'lg lg-load failed', role: 'status' }, el('span', { class: 'lg-title', text: 'Flights' }),
+        el('span', { class: 'lg-note', text: 'Live air traffic isn’t switched on for this site yet (its free relay needs to be set up: README section 6).' })));
+    } else {
+      L.append(el('div', { class: `lg lg-load${flights.status === 'error' ? ' failed' : ''}`, role: 'status' }, el('span', { class: 'lg-title', text: 'Flights' }),
+        flights.status === 'error'
+          ? el('span', { class: 'lg-note' }, `Air traffic didn’t download (${flights.error}). `, el('button', { class: 'link-btn', text: 'Try again', onclick: () => { flights.load().catch(() => {}); renderLegend(); } }))
+          : el('span', { class: 'lg-note' }, el('i', { class: 'lg-spin', 'aria-hidden': 'true' }), 'Loading planes in the air worldwide…')));
+    }
   }
   // layers still downloading, or whose download failed (with a retry button)
   for (const [name, label, obj] of [['rivers', 'Rivers', rivers], ['borders', 'Borders', borders]]) {
@@ -1013,7 +1169,7 @@ for (const b of settingsBox.querySelectorAll('[data-units]')) {
   b.addEventListener('click', () => {
     units.system = b.dataset.units; store.set('units', units.system);
     radio('data-units', units.system);
-    renderLegend(); updateReadout(); panel.rerender(); cyclones.renderList(); riverPanel.rerender(); countryPanel.rerender(); statePanel.rerender();
+    renderLegend(); updateReadout(); panel.rerender(); cyclones.renderList(); riverPanel.rerender(); countryPanel.rerender(); statePanel.rerender(); flightPanel.rerender();
   });
 }
 for (const b of settingsBox.querySelectorAll('[data-bview]')) {
@@ -1051,9 +1207,28 @@ initSearch($('search-input'), $('search-results'), (place) => {
   if (place.border?.type === 'country') selectCountry(place.border.item.i);
   else if (place.border?.type === 'state') { if (!layers.borders) setLayer('borders', true); selectState(place.border.item); }
   else if (place.river) selectRiver(place.river.i);
-  else openPlace(place, place.dist ?? 1.8);
+  else if (place.flight) {
+    const i = flights.byHex?.get(place.flight.hex);
+    if (i != null) { selectFlight(i, { fly: false }); setFollow(true); }
+  } else openPlace(place, place.dist ?? 1.8);
 }, {
   local: (q) => [
+    // flight numbers ("AI 101", "6E2341"), callsigns ("AIC101") or aircraft hex codes, among planes in the air now
+    // (the planes download the first time someone types something that looks like one)
+    ...(() => {
+      if (!Flights.looksLikeFlight(q) || !flights.configured) return [];
+      if (flights.status !== 'ok') {
+        flights.load().then(() => {
+          const inp = $('search-input');
+          if (document.activeElement === inp && inp.value.trim() === q) inp.dispatchEvent(new Event('input'));
+        }).catch(() => {});
+        return [];
+      }
+      return flights.search(q).map((f) => ({
+        flight: f, name: f.callsign || f.hex.toUpperCase(), kind: 'Flight', lat: f.lat, lon: f.lon,
+        sub: `in the air · ${flightAlt(f.alt)} · ${fmtSpeedKmh(f.speed * 3.6)} · ${f.country}`,
+      }));
+    })(),
     ...borders.search(q, 3).map((b) => {
       const it = b.item;
       const capName = b.type === 'country' ? capitalsOf(it)[0]?.name : it.capName;

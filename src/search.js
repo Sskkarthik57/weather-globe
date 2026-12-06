@@ -128,7 +128,7 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
     ctrl?.abort(); // a slower online search must not reopen the list after a pick (rivers are listed before it returns)
     close();
     input.blur();
-    if (r.river || r.border) { onPick({ river: r.river, border: r.border }); return; }
+    if (r.river || r.border || r.flight) { onPick({ river: r.river, border: r.border, flight: r.flight }); return; }
     remember(r);
     onPick({ lat: r.lat, lon: r.lon, name: r.name, sub: r.sub, dist: r.dist });
   };
@@ -143,7 +143,7 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
     items = results;
     if (!results.length) { message(q ? 'No places found. Try a nearby town, or type coordinates like 17.38, 78.48' : 'Type a place name or coordinates'); return; }
     const rows = results.map((r, i) => el('li', {
-      id: `sr-${i}`, role: 'option', 'aria-selected': 'false', 'data-i': String(i), class: r.border ? 'sr-border' : r.river ? 'sr-river' : '',
+      id: `sr-${i}`, role: 'option', 'aria-selected': 'false', 'data-i': String(i), class: r.flight ? 'sr-flight' : r.border ? 'sr-border' : r.river ? 'sr-river' : '',
       onpointerdown: (e) => { e.preventDefault(); swallowNextClick(); pick(i); },
     },
     el('span', { class: 'sr-main' }, r.name ? nameWithMatch(r.name, q) : el('span', { class: 'sr-name', text: fmtLatLon(r.lat, r.lon) }),
@@ -156,7 +156,7 @@ export function initSearch(input, list, onPick, { getBias, local } = {}) {
         class: 'link-btn', type: 'button', text: 'Clear recent searches',
         onpointerdown: (e) => { e.preventDefault(); store.set('recent', []); close(); },
       }))
-      : el('li', { class: 'sr-foot', role: 'presentation', text: `Places © OpenStreetMap contributors · GeoNames${results.some((r) => r.river) ? ' · Rivers: Natural Earth, Wikidata' : ''}${results.some((r) => r.border) ? ' · Borders: Natural Earth' : ''}` });
+      : el('li', { class: 'sr-foot', role: 'presentation', text: `Places © OpenStreetMap contributors · GeoNames${results.some((r) => r.river) ? ' · Rivers: Natural Earth, Wikidata' : ''}${results.some((r) => r.border) ? ' · Borders: Natural Earth' : ''}${results.some((r) => r.flight) ? ' · Flights: OpenSky Network' : ''}` });
     list.replaceChildren(...extra, ...rows, foot);
     setOpen(true);
     highlight(-1);

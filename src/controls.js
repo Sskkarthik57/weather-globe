@@ -151,6 +151,20 @@ export class GlobeControls {
     this.lastInteraction = performance.now();
   }
 
+  /** Follow mode: glide the view centre to (lat, lon). Returns true while still catching up. */
+  track(lat, lon, dtMs) {
+    if (this.fly || this.dragging) return !!this.fly;
+    const dLon = wrapLon(lon - this.lon), dLat = lat - this.lat;
+    if (Math.abs(dLon) + Math.abs(dLat) < 1e-5) return false;
+    const close = Math.abs(dLon) + Math.abs(dLat) < 0.02;
+    const k = close ? 1 : 1 - Math.exp(-dtMs / 250);
+    this.lon = wrapLon(this.lon + dLon * k);
+    this.lat = clamp(this.lat + dLat * k, -85, 85);
+    this.vLat = this.vLon = 0;
+    this._changed = true;
+    return !close;
+  }
+
   /** Advance one frame. Returns true if the camera moved. */
   update(dtMs) {
     let changed = this._changed;

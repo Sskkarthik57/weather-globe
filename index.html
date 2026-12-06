@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#06070a" />
-  <meta name="description" content="A free, interactive 3D weather globe: temperature, wind, air quality and tropical cyclones from NOAA GFS, GEFS-Aerosols and GDACS, plus rivers, country borders and capitals." />
+  <meta name="description" content="A free, interactive 3D weather globe: temperature, wind, air quality and tropical cyclones from NOAA GFS, GEFS-Aerosols and GDACS, plus rivers, country borders and capitals, and live air traffic." />
   <title>Atmos Globe</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%239ad1ff' stroke-width='2'/%3E%3Cpath d='M3 16h26M16 3c-5 6-5 20 0 26M16 3c5 6 5 20 0 26' fill='none' stroke='%239ad1ff' stroke-width='1.5'/%3E%3C/svg%3E" />
 </head>
@@ -100,6 +100,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5l5-2.5 6 2.5 5-2.5v13.5l-5 2.5-6-2.5-5 2.5z"/><path d="M9 4v13.5M15 6.5V20" stroke-dasharray="2 2.2"/></svg>
       <span data-short="Borders">Borders</span>
     </button>
+    <button class="layer-btn" data-layer="flights" aria-pressed="false" aria-label="Live air traffic">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15.5v-1.8l-7.5-4.9V4a1.5 1.5 0 0 0-3 0v4.8L3 13.7v1.8l7.5-2.3v4.5l-2 1.5v1.3l3.5-1 3.5 1v-1.3l-2-1.5v-4.5z"/></svg>
+      <span data-short="Planes">Flights</span>
+    </button>
   </nav>
 
   <div id="banner" class="banner" role="alert" hidden></div>
@@ -113,6 +117,7 @@
         <button role="tab" id="tab-river" aria-controls="pane-river" aria-selected="false" hidden>River</button>
         <button role="tab" id="tab-country" aria-controls="pane-country" aria-selected="false" hidden>Country</button>
         <button role="tab" id="tab-state" aria-controls="pane-state" aria-selected="false" hidden>State</button>
+        <button role="tab" id="tab-flight" aria-controls="pane-flight" aria-selected="false" hidden>Flight</button>
       </div>
       <button id="sheet-close" class="icon-btn small" aria-label="Close panel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -123,6 +128,7 @@
     <section id="pane-river" class="pane" role="tabpanel" aria-labelledby="tab-river" hidden></section>
     <section id="pane-country" class="pane" role="tabpanel" aria-labelledby="tab-country" hidden></section>
     <section id="pane-state" class="pane" role="tabpanel" aria-labelledby="tab-state" hidden></section>
+    <section id="pane-flight" class="pane" role="tabpanel" aria-labelledby="tab-flight" hidden></section>
   </aside>
 
   <div class="bottom">
@@ -156,6 +162,7 @@
       <p><strong>Place names on click:</strong> <a href="https://nominatim.org" target="_blank" rel="noopener">Nominatim</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL).</p>
       <p><strong>Rivers:</strong> lines from <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> 1:10m (public domain); source, mouth, tributaries and dams from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0); photos and summaries from <a href="https://en.wikipedia.org" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA). Community data; may be incomplete.</p>
       <p><strong>Borders &amp; capitals:</strong> <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> 1:10m countries (default and India point-of-view editions), states/provinces and populated places (public domain); country summaries from <a href="https://en.wikipedia.org" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA); flags from <a href="https://flagcdn.com" target="_blank" rel="noopener">flagcdn.com</a>. Disputed borders are shown in the view chosen in Settings.</p>
+      <p><strong>Air traffic:</strong> live positions from <a href="https://opensky-network.org" target="_blank" rel="noopener">The OpenSky Network</a> (non-commercial use), relayed through Cloudflare; airlines, routes and aircraft from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a>; aircraft photos from <a href="https://www.airport-data.com" target="_blank" rel="noopener">airport-data.com</a>. Planes move along their heading between updates, so positions are estimates. Not for navigation.</p>
       <p><strong>Earth imagery:</strong> NASA Earth Observatory — Blue Marble Next Generation (Reto Stöckli) and Black Marble 2016 city lights (NASA / NOAA, Suomi NPP VIIRS).</p>
       <p>Rendering: <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT). Font: Inter (SIL OFL).</p>
     </div>

@@ -10,6 +10,8 @@ A spinning 3D Earth in your browser. It shows:
 
 - **Borders**: glowing country borders that draw themselves across the globe, dashed state/province borders that appear as you zoom in, and labels for countries, states and their capitals (pulsing stars for national capitals). Click a country (or search for it) to spotlight it and see its flag, capital, population, area, GDP, the current temperature, wind and air quality in its capital, and a list of its states. Disputed borders can be shown as in **India's official view** (the default) or the **international** view: switch in ⚙ Settings or in the legend.
 
+- **Flights (live air traffic)**: every plane in the air worldwide (about 8,000–12,000 at once) as small icons that point where they fly, coloured by altitude. They keep moving between updates. Click a plane for its airline, route (from → to, with how far it has flown), aircraft type and photo, altitude, speed and heading. Its flown trail and a dashed line to its destination are drawn on the globe. **Follow** keeps the camera on it. You can also search a flight number such as `AI 101`, `6E2341` or `EK501`. See [section 6](#6-live-air-traffic-flights-layer).
+
 - **Ask the globe (AI chat)**: press **Ask** (bottom right) and type a question like "Compare Delhi and Mumbai tomorrow afternoon" or "Where is the air worst in India right now?". A Qwen language model running on *your own device* understands the question, finds the places, flies the globe there, drops pins, moves the time slider and answers. The numbers come from the live forecast and the globe's own map data, never from the model's memory. See [section 5](#5-the-ai-chat-ask-the-globe).
 
 You can drag the **time slider** (or press play) to move through the next 3 days in 3-hour steps. **Click anywhere** for the local forecast, use the **⌖ button** for your own location, or **search**: cities, towns, villages, suburbs, landmarks, airports, peaks, or coordinates like `17.38, 78.48`. When you're zoomed in, places near the area on screen come first.
@@ -31,6 +33,8 @@ Everything is free. There are no accounts and no API keys.
 | Country summary and flag | Wikipedia (CC BY-SA) and flagcdn.com, loaded when you click a country |
 | River source, mouth, tributaries, dams | Wikidata (CC0), collected by our own script |
 | River photo and summary | Wikipedia (CC BY-SA), loaded when you click a river |
+| Live air traffic | The OpenSky Network (free for non-commercial use), downloaded every ~5 minutes by our GitHub robot and served by our own free Cloudflare relay |
+| Airline, route and aircraft of a clicked plane | adsbdb.com (community database), photos from airport-data.com |
 
 ---
 
@@ -183,6 +187,67 @@ What it can do (the tools are in `src/chattools.js`):
 
 Answers on a laptop CPU take roughly 30–90 seconds. Opening the chat starts a warm-up: the model reads its instructions and tool list (about 1,400 words, a minute on this PC) while you type, so the first question isn't slower than the rest. Test: `node scripts\check-chat.mjs` while `npm.cmd run preview` and Ollama are running.
 
+## 6. Live air traffic (Flights layer)
+
+**How it works:** the free flight-tracking services (OpenSky, adsb.lol and others) don't let web pages on other sites read their data directly; the browser blocks it. OpenSky also refuses requests from Cloudflare's servers. So the data takes two steps:
+
+1. **A GitHub robot** (`.github/workflows/flights.yml` running `relay/snapshot.mjs`) downloads every plane in the air from OpenSky every ~5 minutes, using your free OpenSky account. GitHub often starts it a few minutes late, so updates actually arrive every 5–15 minutes. It also keeps each plane's last ~10 positions, which become the trail you see when you click a plane.
+2. **A tiny free program on Cloudflare** (`relay/worker.js`, address `https://atmos-flights.atmos-globe.workers.dev`) stores the latest copy and hands it to every visitor.
+
+Visitors need no account or key, and OpenSky gets one request per update however many people are watching.
+
+**Already set up.** Secrets: the GitHub repository holds `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` and `FLIGHTS_UPLOAD_SECRET`. Cloudflare holds `UPLOAD_SECRET`, which is the same random password, so only the robot can upload.
+
+**On your PC (`npm.cmd run dev`):** the dev server has its own stand-in (in `vite.config.js`) that asks OpenSky at most every 5 minutes, so the live relay isn't touched.
+
+**Is it working?**
+
+- Open https://atmos-flights.atmos-globe.workers.dev/status. It shows how many planes the latest snapshot has, its age in seconds, whether your OpenSky account was used (`auth`), and the last problem, if any.
+- On GitHub, **Actions → Air traffic snapshot** lists every run. **Run workflow** fetches one now.
+
+**If you ever change the OpenSky password or client:** update the two GitHub secrets (repository **Settings → Secrets and variables → Actions**).
+
+<details><summary>Setting it up from scratch (another account)</summary>
+
+1. Create a free Cloudflare account at https://dash.cloudflare.com/sign-up. No card is needed.
+2. In a terminal in the project folder (with the `$env:Path` line from section 1):
+   ```powershell
+   cd relay
+   npx.cmd wrangler@4 login
+   ```
+   A browser window opens: click **Allow**. (If it says "No CSRF value", sign in at dash.cloudflare.com in that browser first and try again.)
+3. Create the storage, then paste the `id` it prints into `relay\wrangler.toml`:
+   ```powershell
+   npx.cmd wrangler@4 kv namespace create FLIGHTS
+   ```
+4. Publish the relay (the first time, Cloudflare asks you to pick a free workers.dev subdomain on its dashboard):
+   ```powershell
+   npx.cmd wrangler@4 deploy
+   ```
+   Put the address it prints in `src\flights.js` (`RELAY_URL`) and `.github\workflows\flights.yml` (`RELAY_URL`).
+5. Make up a long random password and save it in both places (each command asks you to paste it):
+   ```powershell
+   npx.cmd wrangler@4 secret put UPLOAD_SECRET
+   gh secret set FLIGHTS_UPLOAD_SECRET
+   ```
+6. Create a free OpenSky account (https://opensky-network.org → **Account → API Client**), then:
+   ```powershell
+   gh secret set OPENSKY_CLIENT_ID
+   gh secret set OPENSKY_CLIENT_SECRET
+   ```
+7. Publish the site (section 4), then run **Actions → Air traffic snapshot → Run workflow** once.
+
+</details>
+
+**Good to know:**
+
+- It's all free: GitHub Actions is unlimited for public repositories, and Cloudflare's free plan allows 1,000 storage writes a day (this uses at most ~576) and 100,000 visitor requests a day. The OpenSky account allows 1,000 world downloads a day (this uses at most 288).
+- GitHub pauses scheduled robots on repositories with no activity for 60 days (see section 4). If planes stop updating, re-enable **Air traffic snapshot** in the Actions tab.
+- Coverage depends on volunteer receivers. Europe and North America are dense; India, Africa and the oceans have gaps.
+- Between updates, each plane is moved along its heading at its last speed, so positions are estimates (the card says how old the last report is).
+- Routes come from flight-number schedules (adsbdb.com) and are sometimes wrong. The card warns when the plane is far from the expected route.
+- Test: `node scripts\check-flights.mjs` while `npm.cmd run dev -- --port 5180` is running.
+
 ## Using the globe
 
 | Action | Mouse / keyboard | Touch |
@@ -211,6 +276,8 @@ scripts/grib2.py          small built-in reader for NOAA's GRIB2 weather format
 scripts/build_rivers.py   Natural Earth rivers + Wikidata facts -> public/rivers (run rarely)
 scripts/build_borders.py  Natural Earth countries (2 views), states, capitals -> public/borders (run rarely)
 scripts/prepare_textures.py   one-time download of the NASA pictures
+src/flights.js, flightpanel.js live air traffic layer and the Flight card
+relay/                    the free Cloudflare relay for live air traffic (section 6)
 scripts/check*.mjs        automated browser tests (screenshots in /screenshots)
 .tools/                   portable Node.js (not stored in git)
 .github/workflows/        the 6-hourly update and publish robot
